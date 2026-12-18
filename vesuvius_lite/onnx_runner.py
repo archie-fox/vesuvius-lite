@@ -1,0 +1,327 @@
+"""ONNX export, Static INT8 QDQ quantization, and tiled streaming CPU/MPS inference.
+
+Note on PyTorch CPU bfloat16:
+  Never enable torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16) on
+  Local3DStem2DUNet models on ARM64 CPUs. PyTorch falls back to a scalar Conv3d
+  kernel that is ~144x slower (47,475 ms vs 329 ms per 256x256 tile on Apple M5 Pro).
+  Use ONNX Runtime FP32/INT8 on CPU, or FP16 autocast on Apple Silicon MPS / CUDA.
+"""
+
+from __future__ import annotations
+
+import warnings
+from pathlib import Path
+from typing import Callable, Sequence
+
+import numpy as np
+from PIL import Image
+
+from .model import normalize_stack_zscore, sigmoid
+
+ARM64_BF16_CONV3D_WARNING = (
+    "PyTorch CPU bfloat16 autocast triggers a ~144x slower scalar Conv3d fallback "
+    "on ARM64 CPUs (47,475 ms vs 329 ms per 256x256 tile). Use ONNX Runtime FP32/INT8 "
+    "on CPU, or FP16 autocast on Apple Silicon MPS / CUDA instead."
+)
+
+
+def load_stack_array(path: str | Path, key: str | None = None) -> np.ndarray:
+    """Load a (D, H, W) CT subvolume from .npy, .npz, or a folder of 2D slice images."""
+    p = Path(path)
+    if p.is_dir():
+        exts = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
+        files = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in exts)
+        if not files:
+            raise ValueError(f"No slice images found in directory: {p}")
+        slices = []
+        for f in files:
+            with Image.open(f) as img:
+                slices.append(np.asarray(img.convert("L") if img.mode not in ("L", "I;16", "F") else img))
+        return np.stack(slices, axis=0)
+    suf = p.suffix.lower()
+    if suf == ".npy":
+        arr = np.load(p)
+    elif suf == ".npz":
+        with np.load(p) as data:
+            if key is not None:
+                arr = data[key]
+            elif "stack_17" in data.files:
+                arr = data["stack_17"]
+            elif "stack_21" in data.files:
+                arr = data["stack_21"][2:19]
+            else:
+                arr = data[data.files[0]]
+    else:
+        raise ValueError(f"Unsupported stack format: {p}")
+    if arr.ndim != 3:
+        raise ValueError(f"Expected 3D (D, H, W) stack, got shape {arr.shape}")
+    return arr
+
+
+def export_onnx_fp32(
+    model,
+    out_path: str | Path,
+    *,
+    input_depth: int = 17,
+    tile_size: int = 256,
+    opset_version: int = 18,
+    dynamic_spatial: bool = False,
+) -> Path:
+    """Export Local3DStem2DUNet to a single self-contained FP32 ONNX file."""
+    import onnx
+    import torch
+
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    model_cpu = model.to("cpu").eval()
+    dummy = torch.zeros((1, 1, int(input_depth), int(tile_size), int(tile_size)), dtype=torch.float32)
+
+    export_kwargs: dict = {
+        "input_names": ["ct_slab"],
+        "output_names": ["ink_logits"],
+        "opset_version": int(opset_version),
+        "do_constant_folding": True,
+        "dynamo": False,
+    }
+    if dynamic_spatial:
+        export_kwargs["dynamic_axes"] = {
+            "ct_slab": {0: "batch", 3: "height", 4: "width"},
+            "ink_logits": {0: "batch", 2: "height", 3: "width"},
+        }
+
+    with torch.inference_mode():
+        torch.onnx.export(model_cpu, dummy, str(out_p), **export_kwargs)
+
+    # Consolidate any external tensor data into one self-contained .onnx file
+    onnx_model = onnx.load(str(out_p))
+    onnx.save(onnx_model, str(out_p))
+    return out_p
+
+
+class PatchCalibrationReader:
+    """CalibrationDataReader for ONNX Runtime Static INT8 QDQ quantization."""
+
+    def __init__(self, input_name: str, tiles_b1dhw: Sequence[np.ndarray]) -> None:
+        self.input_name = input_name
+        self.tiles = [np.ascontiguousarray(t, dtype=np.float32) for t in tiles_b1dhw]
+        self.idx = 0
+
+    def get_next(self) -> dict[str, np.ndarray] | None:
+        if self.idx >= len(self.tiles):
+            return None
+        batch = {self.input_name: self.tiles[self.idx]}
+        self.idx += 1
+        return batch
+
+    def rewind(self) -> None:
+        self.idx = 0
+
+
+def quantize_onnx_int8_qdq(
+    fp32_onnx_path: str | Path,
+    out_int8_path: str | Path,
+    calibration_tiles: Sequence[np.ndarray],
+    *,
+    exclude_stem_and_head: bool = True,
+    per_channel: bool = True,
+) -> dict[str, int | str]:
+    """Quantize an FP32 ONNX model to Static INT8 QDQ.
+
+    By default, excludes the 3D depth-fusion stem, ConvTranspose2d upsampling,
+    and final 1x1 ink head to preserve subtle 3D ink contrast.
+    """
+    import onnx
+    from onnxruntime.quantization import (
+        CalibrationDataReader,
+        QuantFormat,
+        QuantType,
+        quantize_static,
+    )
+
+    if not calibration_tiles:
+        raise ValueError("calibration_tiles must contain at least one (1, 1, D, H, W) tile")
+
+    fp32_p = Path(fp32_onnx_path)
+    int8_p = Path(out_int8_path)
+    int8_p.parent.mkdir(parents=True, exist_ok=True)
+
+    onnx_model = onnx.load(str(fp32_p))
+    input_name = onnx_model.graph.input[0].name
+
+    nodes_to_exclude: list[str] = []
+    if exclude_stem_and_head:
+        nodes_to_exclude = [
+            n.name
+            for n in onnx_model.graph.node
+            if (
+                "depth_fusion" in n.name
+                or "task_heads" in n.name
+                or n.op_type == "ConvTranspose"
+            )
+        ]
+
+    class _ORTReader(CalibrationDataReader):
+        def __init__(self, inner: PatchCalibrationReader) -> None:
+            self._inner = inner
+
+        def get_next(self):
+            return self._inner.get_next()
+
+        def rewind(self):
+            self._inner.rewind()
+
+    reader = _ORTReader(PatchCalibrationReader(input_name, calibration_tiles))
+    quantize_static(
+        model_input=str(fp32_p),
+        model_output=str(int8_p),
+        calibration_data_reader=reader,
+        quant_format=QuantFormat.QDQ,
+        activation_type=QuantType.QUInt8,
+        weight_type=QuantType.QInt8,
+        per_channel=per_channel,
+        nodes_to_exclude=nodes_to_exclude,
+    )
+    return {
+        "fp32_path": str(fp32_p),
+        "int8_path": str(int8_p),
+        "excluded_nodes": len(nodes_to_exclude),
+        "calibration_tiles": len(calibration_tiles),
+    }
+
+
+class ONNXInkRunner:
+    """Fast CPU ONNX Runtime runner for FP32 or Static INT8 QDQ models."""
+
+    def __init__(self, onnx_path: str | Path, threads: int = 4) -> None:
+        import onnxruntime as ort
+
+        self.onnx_path = Path(onnx_path)
+        self.threads = max(1, int(threads))
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = self.threads
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.session = ort.InferenceSession(
+            str(self.onnx_path),
+            sess_options=so,
+            providers=["CPUExecutionProvider"],
+        )
+        self.input_name = self.session.get_inputs()[0].name
+
+    def predict_logits(self, x_b1dhw: np.ndarray) -> np.ndarray:
+        x = np.ascontiguousarray(x_b1dhw, dtype=np.float32)
+        return self.session.run(None, {self.input_name: x})[0]
+
+    def predict_probs(self, x_b1dhw: np.ndarray) -> np.ndarray:
+        return sigmoid(self.predict_logits(x_b1dhw))
+
+
+class PyTorchInkRunner:
+    """PyTorch inference wrapper for CPU FP32 or Apple Silicon MPS FP16.
+
+    Explicitly guards against PyTorch CPU bfloat16 autocast (144x slower on ARM64).
+    """
+
+    def __init__(
+        self,
+        model,
+        *,
+        device: str = "cpu",
+        threads: int = 4,
+        dtype: str = "auto",
+    ) -> None:
+        import torch
+
+        self.device_name = device.lower()
+        if self.device_name not in ("cpu", "mps", "cuda"):
+            raise ValueError(f"Unsupported device: {device!r} (expected 'cpu', 'mps', or 'cuda')")
+
+        if self.device_name == "cpu":
+            torch.set_num_threads(max(1, int(threads)))
+            if dtype.lower() in ("bf16", "bfloat16"):
+                warnings.warn(ARM64_BF16_CONV3D_WARNING, RuntimeWarning, stacklevel=2)
+                raise ValueError(
+                    "Refusing bfloat16 on CPU due to 144x ARM64 Conv3d scalar fallback. "
+                    "Use dtype='fp32' on CPU, ONNX Runtime, or device='mps' with fp16."
+                )
+            self.use_amp = False
+            self.amp_dtype = torch.float32
+        elif self.device_name == "mps":
+            if not torch.backends.mps.is_available():
+                raise RuntimeError("device='mps' requested, but torch.backends.mps.is_available() is False")
+            self.use_amp = dtype.lower() in ("auto", "fp16", "float16")
+            self.amp_dtype = torch.float16
+        else:
+            if not torch.cuda.is_available():
+                raise RuntimeError("device='cuda' requested, but CUDA is unavailable")
+            self.use_amp = dtype.lower() in ("auto", "fp16", "float16", "bf16", "bfloat16")
+            self.amp_dtype = torch.bfloat16 if dtype.lower() in ("bf16", "bfloat16") else torch.float16
+
+        self.device = torch.device(self.device_name)
+        self.model = model.to(self.device).eval()
+
+    def predict_logits(self, x_b1dhw: np.ndarray) -> np.ndarray:
+        import torch
+
+        x = torch.from_numpy(np.ascontiguousarray(x_b1dhw, dtype=np.float32)).to(self.device)
+        with torch.inference_mode():
+            if self.use_amp:
+                with torch.amp.autocast(device_type=self.device_name, dtype=self.amp_dtype):
+                    out = self.model(x)
+            else:
+                out = self.model(x)
+            if self.device_name == "mps":
+                torch.mps.synchronize()
+            return out.float().cpu().numpy()
+
+    def predict_probs(self, x_b1dhw: np.ndarray) -> np.ndarray:
+        return sigmoid(self.predict_logits(x_b1dhw))
+
+
+def tiled_predict_2d(
+    predict_fn: Callable[[np.ndarray], np.ndarray],
+    stack_dhw: np.ndarray,
+    *,
+    tile_size: int = 256,
+    stride: int = 192,
+    input_depth: int | None = None,
+) -> np.ndarray:
+    """Overlap-blended tiled streaming inference with Hann window to cap peak RAM."""
+    if stack_dhw.ndim != 3:
+        raise ValueError(f"Expected 3D (D, H, W) stack, got shape {stack_dhw.shape}")
+    depth, h, w = stack_dhw.shape
+    expected_d = depth if input_depth is None else int(input_depth)
+    if depth != expected_d:
+        raise ValueError(f"Expected stack depth {expected_d}, got {depth}")
+    if tile_size <= 0 or stride <= 0:
+        raise ValueError("tile_size and stride must be positive integers")
+
+    ys = list(range(0, max(1, h - tile_size + 1), stride))
+    xs = list(range(0, max(1, w - tile_size + 1), stride))
+    if ys[-1] + tile_size < h:
+        ys.append(max(0, h - tile_size))
+    if xs[-1] + tile_size < w:
+        xs.append(max(0, w - tile_size))
+
+    wy = np.hanning(tile_size).astype(np.float32)
+    wx = np.hanning(tile_size).astype(np.float32)
+    win = np.maximum(np.outer(wy, wx), 1e-3)
+
+    acc = np.zeros((h, w), dtype=np.float32)
+    wsum = np.zeros((h, w), dtype=np.float32)
+
+    for y0 in ys:
+        for x0 in xs:
+            tile = stack_dhw[:, y0 : y0 + tile_size, x0 : x0 + tile_size]
+            th, tw = tile.shape[1], tile.shape[2]
+            if th < tile_size or tw < tile_size:
+                pad = np.zeros((depth, tile_size, tile_size), dtype=tile.dtype)
+                pad[:, :th, :tw] = tile
+                tile = pad
+            x_norm = normalize_stack_zscore(tile)[None, None, :, :, :]
+            pred = predict_fn(x_norm)[0, 0, :th, :tw]
+            ww = win[:th, :tw]
+            acc[y0 : y0 + th, x0 : x0 + tw] += pred * ww
+            wsum[y0 : y0 + th, x0 : x0 + tw] += ww
+
+    return acc / np.maximum(wsum, 1e-6)

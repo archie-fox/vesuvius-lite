@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.21.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vesuvius-lite"
+version = "0.1.0"
+description = "Fast CPU/MPS inference, Conv-LoRA adaptation, and ink sanity-check audits for public MIT Vesuvius 2.5D ink models."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Archie Fox" }]
+requires-python = ">=3.10"
+keywords = ["vesuvius", "ink-detection", "onnx", "lora", "ct", "herculaneum"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.0",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+torch = [
+    "torch>=2.1",
+]
+onnx = [
+    "onnx>=1.15",
+    "onnxruntime>=1.17",
+]
+all = [
+    "torch>=2.1",
+    "onnx>=1.15",
+    "onnxruntime>=1.17",
+]
+dev = [
+    "pytest>=8.0",
+    "torch>=2.1",
+    "onnx>=1.15",
+    "onnxruntime>=1.17",
+]
+
+[project.scripts]
+vesuvius-lite = "vesuvius_lite.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "torch>=2.1",
+    "onnx>=1.15",
+    "onnxruntime>=1.17",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["vesuvius_lite"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

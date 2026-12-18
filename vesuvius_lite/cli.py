@@ -1,0 +1,366 @@
+"""Unified CLI for vesuvius-lite: export, infer, lora, and audit."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from . import __version__
+from .audit import run_blank_fp_check, run_chiral_check, run_z2_check
+
+
+def _emit(payload: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return
+    if "passed" in payload and "mode" in payload:
+        print(f"[{'PASS' if payload['passed'] else 'FAIL'}] {payload['mode']}")
+    for k, v in payload.items():
+        if k not in ("mode", "passed"):
+            print(f"  {k}: {v}")
+
+
+def _save_prob_map(prob: np.ndarray, out_path: Path) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.suffix.lower() == ".npy":
+        np.save(out_path, prob.astype(np.float32))
+    else:
+        u8 = np.rint(np.clip(prob, 0.0, 1.0) * 255.0).astype(np.uint8)
+        Image.fromarray(u8, mode="L").save(out_path)
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    from .model import load_public_reader, normalize_stack_zscore
+    from .onnx_runner import export_onnx_fp32, load_stack_array, quantize_onnx_int8_qdq
+
+    model = load_public_reader(args.checkpoint, input_depth=args.input_depth)
+    fp32_path = export_onnx_fp32(
+        model,
+        args.out_fp32,
+        input_depth=args.input_depth,
+        tile_size=args.tile_size,
+        opset_version=args.opset,
+    )
+    res: dict[str, Any] = {
+        "command": "export",
+        "checkpoint": str(args.checkpoint),
+        "out_fp32": str(fp32_path),
+        "fp32_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
+    }
+
+    if args.out_int8:
+        calib_tiles: list[np.ndarray] = []
+        if args.calib_dir:
+            files = sorted(glob.glob(str(Path(args.calib_dir) / "*.np*")))[: args.calib_limit]
+            for f in files:
+                st = load_stack_array(f)
+                st = st[:, : args.tile_size, : args.tile_size]
+                if st.shape[1] < args.tile_size or st.shape[2] < args.tile_size:
+                    pad = np.zeros((st.shape[0], args.tile_size, args.tile_size), dtype=st.dtype)
+                    pad[:, : st.shape[1], : st.shape[2]] = st
+                    st = pad
+                calib_tiles.append(normalize_stack_zscore(st)[None, None])
+        elif args.synthetic_calib:
+            rng = np.random.default_rng(0)
+            for _ in range(args.calib_limit):
+                calib_tiles.append(
+                    rng.standard_normal((1, 1, args.input_depth, args.tile_size, args.tile_size)).astype(np.float32)
+                )
+        else:
+            raise ValueError("--out-int8 requires either --calib-dir or --synthetic-calib")
+
+        qinfo = quantize_onnx_int8_qdq(fp32_path, args.out_int8, calib_tiles)
+        int8_p = Path(args.out_int8)
+        res["out_int8"] = str(int8_p)
+        res["int8_mb"] = round(int8_p.stat().st_size / (1024 * 1024), 2)
+        res["excluded_nodes"] = qinfo["excluded_nodes"]
+        res["calibration_tiles"] = qinfo["calibration_tiles"]
+
+    _emit(res, args.json)
+    return 0
+
+
+def _cmd_infer(args: argparse.Namespace) -> int:
+    from .model import load_public_reader
+    from .onnx_runner import ONNXInkRunner, PyTorchInkRunner, load_stack_array, tiled_predict_2d
+
+    stack = load_stack_array(args.input, key=args.key)
+    model_path = Path(args.model)
+    backend = args.backend
+    if backend == "auto":
+        backend = "onnx" if model_path.suffix.lower() == ".onnx" else "pytorch"
+
+    if backend == "onnx":
+        runner = ONNXInkRunner(model_path, threads=args.threads)
+    else:
+        model = load_public_reader(model_path, input_depth=stack.shape[0])
+        runner = PyTorchInkRunner(model, device=args.device, threads=args.threads)
+
+    prob = tiled_predict_2d(
+        runner.predict_probs,
+        stack,
+        tile_size=args.tile_size,
+        stride=args.stride,
+        input_depth=stack.shape[0],
+    )
+    out_p = Path(args.out)
+    _save_prob_map(prob, out_p)
+
+    res: dict[str, Any] = {
+        "command": "infer",
+        "backend": backend,
+        "device": "cpu" if backend == "onnx" else args.device,
+        "input_shape": list(stack.shape),
+        "out": str(out_p),
+        "prob_max": round(float(prob.max()), 5),
+        "prob_p995": round(float(np.percentile(prob, 99.5)), 5),
+    }
+
+    if args.out_rev:
+        rev_stack = stack[::-1].copy()
+        prob_rev = tiled_predict_2d(
+            runner.predict_probs,
+            rev_stack,
+            tile_size=args.tile_size,
+            stride=args.stride,
+            input_depth=stack.shape[0],
+        )
+        out_rev_p = Path(args.out_rev)
+        _save_prob_map(prob_rev, out_rev_p)
+        res["out_rev"] = str(out_rev_p)
+        res["rev_p995"] = round(float(np.percentile(prob_rev, 99.5)), 5)
+
+    _emit(res, args.json)
+    return 0
+
+
+def _cmd_lora(args: argparse.Namespace) -> int:
+    import torch
+    from .lora import (
+        adapt_lora,
+        estimate_gpu_vram_gb,
+        inject_lora_adapters,
+        load_lora_adapter,
+        merge_lora_adapters,
+        save_lora_adapter,
+    )
+    from .model import Local3DStem2DUNet, count_unique_params, load_public_reader
+
+    if args.lora_mode == "inspect":
+        model = Local3DStem2DUNet()
+        base_params = count_unique_params(model)
+        info = inject_lora_adapters(model, rank=args.rank, alpha=args.alpha, scope=args.scope)
+        t_params = info["trainable_params"]
+        vram = estimate_gpu_vram_gb(
+            info["total_params"], t_params, batch_size=args.batch_size, tile_size=args.tile_size
+        )
+        res = {
+            "command": "lora inspect",
+            "scope": args.scope,
+            "rank": args.rank,
+            "alpha": args.alpha,
+            "base_params": base_params,
+            "trainable_params": t_params,
+            "trainable_pct": round(100.0 * t_params / base_params, 2),
+            "adapter_fp16_mb": round((t_params * 2.0) / (1024**2), 2),
+            "wrapped_conv2d": info["wrapped_conv2d"],
+            "vram_estimate": vram,
+        }
+        _emit(res, args.json)
+        return 0
+
+    if args.lora_mode == "adapt":
+        files = sorted(glob.glob(str(Path(args.patches_dir) / "*.npz")))[: args.max_patches]
+        if not files:
+            raise ValueError(f"No .npz training patches found in {args.patches_dir}")
+        patches = []
+        for f in files:
+            with np.load(f) as d:
+                st = d["stack_17"] if "stack_17" in d.files else d["stack_21"][2:19]
+                patches.append(
+                    {
+                        "stack_17": st.copy(),
+                        "ink_2d": d["ink_2d"].copy(),
+                        "sup_2d": d["sup_2d"].copy(),
+                    }
+                )
+        model = load_public_reader(args.checkpoint)
+        stats = adapt_lora(
+            model,
+            patches,
+            steps=args.steps,
+            batch_size=args.batch_size,
+            lr=args.lr,
+            rank=args.rank,
+            alpha=args.alpha,
+            scope=args.scope,
+            device=args.device,
+            threads=args.threads,
+        )
+        out_adapter = save_lora_adapter(
+            model, args.out_adapter, rank=args.rank, alpha=args.alpha, scope=args.scope
+        )
+        stats["command"] = "lora adapt"
+        stats["out_adapter"] = str(out_adapter)
+        stats["adapter_mb"] = round(out_adapter.stat().st_size / (1024 * 1024), 2)
+        if args.out_merged:
+            n_merged = merge_lora_adapters(model)
+            out_m = Path(args.out_merged)
+            out_m.parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"model": model.to("cpu").state_dict()}, out_m)
+            stats["merged_layers"] = n_merged
+            stats["out_merged"] = str(out_m)
+        _emit(stats, args.json)
+        return 0
+
+    if args.lora_mode == "merge":
+        model = load_public_reader(args.checkpoint)
+        info = load_lora_adapter(model, args.adapter, merge=True)
+        out_m = Path(args.out)
+        out_m.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"model": model.to("cpu").state_dict()}, out_m)
+        info["command"] = "lora merge"
+        info["out"] = str(out_m)
+        _emit(info, args.json)
+        return 0
+
+    raise ValueError(f"Unknown lora subcommand: {args.lora_mode}")
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    if args.audit_mode == "chiral-check":
+        res = run_chiral_check(
+            args.fwd,
+            args.rev,
+            args.compare,
+            args.out_png,
+            args.out_chiral,
+            args.min_ratio,
+            args.min_signal,
+            args.key,
+        )
+    elif args.audit_mode == "z2-check":
+        res = run_z2_check(args.normal, args.flipped, args.tol, args.unflip, args.z_axis, args.key)
+    else:
+        res = run_blank_fp_check(args.pred, args.threshold_u8, args.max_fp_rate, args.key)
+
+    _emit(res, args.json)
+    return 0 if res["passed"] else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="vesuvius-lite",
+        description="Fast CPU/MPS inference, Conv-LoRA adaptation, and ink sanity-check audits.",
+    )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # export
+    pe = sub.add_parser("export", help="Export a public MIT .pth checkpoint to FP32 / INT8 QDQ ONNX.")
+    pe.add_argument("--checkpoint", required=True, help="Path to public MIT .pth checkpoint.")
+    pe.add_argument("--out-fp32", required=True, help="Output FP32 .onnx path.")
+    pe.add_argument("--out-int8", default=None, help="Optional output Static INT8 QDQ .onnx path.")
+    pe.add_argument("--calib-dir", default=None, help="Directory of .npy/.npz CT stacks for INT8 calibration.")
+    pe.add_argument("--calib-limit", type=int, default=4, help="Max calibration tiles (default: 4).")
+    pe.add_argument("--synthetic-calib", action="store_true", help="Use random Gaussian calibration (smoke tests).")
+    pe.add_argument("--input-depth", type=int, default=17, help="Input Z depth (default: 17).")
+    pe.add_argument("--tile-size", type=int, default=256, help="Export tile size (default: 256).")
+    pe.add_argument("--opset", type=int, default=18, help="ONNX opset version (default: 18).")
+
+    # infer
+    pi = sub.add_parser("infer", help="Run tiled streaming ink inference on a CT subvolume.")
+    pi.add_argument("--model", required=True, help="Path to .onnx or .pth model.")
+    pi.add_argument("--input", required=True, help="Input (D, H, W) .npy/.npz or slice directory.")
+    pi.add_argument("--out", required=True, help="Output 2D probability map (.npy or .png).")
+    pi.add_argument("--out-rev", default=None, help="Optional reversed-Z probability map for chiral-check.")
+    pi.add_argument("--backend", choices=("auto", "onnx", "pytorch"), default="auto")
+    pi.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
+    pi.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
+    pi.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
+    pi.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    pi.add_argument("--key", default=None, help="Array key when reading .npz files.")
+
+    # lora
+    pl = sub.add_parser("lora", help="Inspect, fine-tune, or losslessly merge Conv-LoRA adapters.")
+    lsub = pl.add_subparsers(dest="lora_mode", required=True)
+
+    pli = lsub.add_parser("inspect", help="Show parameter counts, adapter size, and VRAM estimate.")
+    pli.add_argument("--scope", choices=("decoder_only", "decoder_and_late_enc", "all_conv2d"), default="decoder_and_late_enc")
+    pli.add_argument("--rank", type=int, default=8)
+    pli.add_argument("--alpha", type=float, default=16.0)
+    pli.add_argument("--batch-size", type=int, default=4)
+    pli.add_argument("--tile-size", type=int, default=256)
+
+    pla = lsub.add_parser("adapt", help="Fine-tune Conv-LoRA on a directory of labeled .npz patches.")
+    pla.add_argument("--checkpoint", required=True, help="Base public MIT .pth checkpoint.")
+    pla.add_argument("--patches-dir", required=True, help="Directory of .npz patches (stack_17/21, ink_2d, sup_2d).")
+    pla.add_argument("--out-adapter", required=True, help="Output .pt adapter file.")
+    pla.add_argument("--out-merged", default=None, help="Optional merged plain .pth output.")
+    pla.add_argument("--scope", choices=("decoder_only", "decoder_and_late_enc", "all_conv2d"), default="decoder_and_late_enc")
+    pla.add_argument("--rank", type=int, default=8)
+    pla.add_argument("--alpha", type=float, default=16.0)
+    pla.add_argument("--steps", type=int, default=12)
+    pla.add_argument("--batch-size", type=int, default=4)
+    pla.add_argument("--lr", type=float, default=1e-3)
+    pla.add_argument("--max-patches", type=int, default=64)
+    pla.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
+    pla.add_argument("--threads", type=int, default=4)
+
+    plm = lsub.add_parser("merge", help="Fold a saved LoRA adapter losslessly back into a plain .pth.")
+    plm.add_argument("--checkpoint", required=True, help="Base public MIT .pth checkpoint.")
+    plm.add_argument("--adapter", required=True, help="Saved LoRA adapter .pt file.")
+    plm.add_argument("--out", required=True, help="Output merged .pth file.")
+
+    # audit
+    pa = sub.add_parser("audit", help="Model-agnostic ink sanity checks (chiral, Z2, blank-FP).")
+    pa.add_argument("--key", default=None, help="Array key when reading .npz files.")
+    asub = pa.add_subparsers(dest="audit_mode", required=True)
+
+    ac = asub.add_parser("chiral-check", help="Check fwd vs rev chirality asymmetry.")
+    ac.add_argument("--fwd", required=True, help="Forward depth-order probability map.")
+    ac.add_argument("--rev", required=True, help="Reversed depth-order probability map.")
+    ac.add_argument("--compare", nargs="*", default=[], help="Extra model maps for Pearson r.")
+    ac.add_argument("--out-png", default=None, help="Output path for 4-panel diagnostic PNG.")
+    ac.add_argument("--out-chiral", default=None, help="Output path for clean chiral map (.npy/.png).")
+    ac.add_argument("--min-ratio", type=float, default=1.5, help="Min p995 fwd/rev ratio (default: 1.5).")
+    ac.add_argument("--min-signal", type=float, default=0.05, help="Min chiral p995 signal (default: 0.05).")
+
+    az = asub.add_parser("z2-check", help="Verify Z2 depth-polarity invariance.")
+    az.add_argument("--normal", required=True, help="Normal-orientation prediction array.")
+    az.add_argument("--flipped", required=True, help="Z-flipped input prediction array.")
+    az.add_argument("--tol", type=float, default=1e-4, help="Max abs diff tolerance (default: 1e-4).")
+    az.add_argument("--unflip", action="store_true", help="Flip --flipped back along --z-axis first.")
+    az.add_argument("--z-axis", type=int, default=0, help="Depth axis for --unflip (default: 0).")
+
+    ab = asub.add_parser("blank-fp-check", help="Check false positives on a blank papyrus control.")
+    ab.add_argument("--pred", required=True, help="Prediction volume or map on blank control.")
+    ab.add_argument("--threshold-u8", type=int, default=64, help="FP uint8 threshold (default: 64).")
+    ab.add_argument("--max-fp-rate", type=float, default=0.0, help="Max allowed FP rate (default: 0.0).")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "export":
+        return _cmd_export(args)
+    if args.command == "infer":
+        return _cmd_infer(args)
+    if args.command == "lora":
+        return _cmd_lora(args)
+    if args.command == "audit":
+        return _cmd_audit(args)
+    raise ValueError(f"Unknown command: {args.command}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
