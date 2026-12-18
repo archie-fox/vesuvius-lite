@@ -14,7 +14,7 @@ All major community MIT 2.5D ink checkpoints share the exact same `Local3DStem2D
 
 - **2.1x-3.85x faster on CPU, 6.8x lower RAM, 7.2x smaller disk**: Export any public MIT `.pth` checkpoint to FP32 or Static INT8 QDQ ONNX (`36.3 MB` on disk, `~411 MB` peak RSS) and run Hann-windowed tiled streaming inference without needing PyTorch installed.
 - **ARM64 CPU `bfloat16` guard**: PyTorch CPU `bfloat16` autocast hits a ~144x slower scalar `Conv3d` fallback on ARM64 CPUs (`47,475 ms` vs `329 ms` per `256x256` tile on Apple M5 Pro). `vesuvius-lite` warns and blocks this path automatically.
-- **1.91 MB lossless-merge Conv-LoRA**: Adapt `Reader V3/V4` or `Argus V3` to a new scroll on a MacBook Pro (Apple Silicon MPS), 16 GB MacBook Air, free Colab T4, or 8 GB RTX GPU (`~1.15 GB` RAM/VRAM), then fold adapters back into plain `nn.Conv2d` (`max abs logit diff = 6.91e-06`) with zero inference overhead.
+- **1.91 MB Conv-LoRA**: Adapt `Reader V3/V4` or `Argus V3` to a new scroll on a MacBook Pro (Apple Silicon MPS), 16 GB MacBook Air, free Colab T4, or 8 GB RTX GPU (`~1.15 GB` RAM/VRAM), then fold adapters into plain `nn.Conv2d` (max absolute logit difference `~5.7e-6` MPS / `~6.9e-6` CPU in the reported check) with zero inference overhead.
 - **Model-agnostic ink sanity-check audits (`audit`)**: Pure `numpy`/`scipy`/`PIL` CLI (no GPU or PyTorch required) for `chiral-check`, `z2-check`, and `blank-fp-check`, including 4-panel diagnostic PNGs.
 
 ## Install
@@ -63,7 +63,7 @@ vesuvius-lite infer \
   --stride 192
 ```
 
-### 3. Conv-LoRA Scroll Adaptation & Lossless Merge
+### 3. Conv-LoRA Scroll Adaptation & Conv2d Fold-Back
 
 ```bash
 # Inspect parameter counts and VRAM budget
@@ -111,9 +111,9 @@ vesuvius-lite audit blank-fp-check \
   --threshold-u8 64
 ```
 
-## Benchmarks (Apple M5 Pro)
+## Benchmarks (Single M5 Pro / Argus V3 Fixture)
 
-Measured on MacBook Pro with Apple M5 Pro (18 CPU cores, 20-core GPU, 48 GB unified memory) using public MIT `ruiconte/argus-v3` on 16 real public `PHerc0841` patches stitched into `4x (17, 256, 256)` tiles. Static INT8 QDQ calibrated on disjoint public `PHerc0814` patches. CPU runs capped at 4 threads.
+Measured on a single MacBook Pro / `ruiconte/argus-v3` fixture (Apple M5 Pro, 18 CPU cores, 20-core GPU, 48 GB unified memory). Split & tiling details for reproducibility: `16` public `PHerc0841` eval patches stitched into `4x (17, 256, 256)` single-tile inputs and one `(17, 512, 512)` mosaic (`256x256` tiles, stride `192`, Hann window); Static INT8 QDQ calibrated on `16` disjoint public `PHerc0814` patches. CPU runs capped at 4 threads.
 
 ### Single-Tile (`17 x 256 x 256`) Inference
 
@@ -145,7 +145,7 @@ Measured on MacBook Pro with Apple M5 Pro (18 CPU cores, 20-core GPU, 48 GB unif
 | **`decoder_and_late_enc` (r=8, recommended)** | **1.00M** | **2.90%** | **1.91 MB** | **1.15 GB** |
 | `all_conv2d` (r=8) | 1.12M | 3.23% | 2.13 MB | 1.15 GB |
 
-On Apple M5 Pro MPS (`decoder_and_late_enc`, `r=8`), 12 adaptation steps on public `PHerc0841` run at **`0.38 s/step`** (`val loss 0.5761 -> 0.5638`, held-out `ROC-AUC 0.7139 -> 0.7199`, `+0.0059`). Lossless merge (`merge_lora_adapters`) folds all 41 `LoRAConv2d` layers back into plain `nn.Conv2d` with `max abs logit diff = 5.72e-06`.
+On Apple M5 Pro MPS (`decoder_and_late_enc`, `r=8`), 12 adaptation steps on public `PHerc0841` run at **`0.38 s/step`** (`val loss 0.5761 -> 0.5638`, held-out `ROC-AUC 0.7139 -> 0.7199`, `+0.0059`). Merging (`merge_lora_adapters`) folds all 41 `LoRAConv2d` layers into plain `nn.Conv2d` (max absolute logit difference `5.72e-6` on MPS / `6.91e-6` on CPU in the reported check).
 
 ## Tests
 
