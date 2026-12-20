@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 from PIL import Image
@@ -117,6 +117,95 @@ class PatchCalibrationReader:
         self.idx = 0
 
 
+DEFAULT_DECODER_WEIGHT_MAX_THRESHOLD = 0.5
+
+
+def inspect_decoder_weight_max(onnx_model) -> float:
+    """Return max |w| across Conv/ConvTranspose weights inside shared_decoder.
+
+    Models with large decoder weights (e.g. Reader V4: max |w| ~ 2.06 vs ~0.16 in
+    Argus V3 / Reader V3 / ScribblePU) produce extreme pre-InstanceNorm activation
+    ranges under Static INT8 QDQ, causing coarse INT32 beta scales and severe SQNR
+    degradation unless the decoder is kept in FP32.
+    """
+    from onnx import numpy_helper
+
+    inits = {t.name: t for t in onnx_model.graph.initializer}
+    max_abs = 0.0
+    for node in onnx_model.graph.node:
+        if "shared_decoder" not in node.name:
+            continue
+        if node.op_type not in ("Conv", "ConvTranspose"):
+            continue
+        if len(node.input) < 2:
+            continue
+        w_init = inits.get(node.input[1])
+        if w_init is None:
+            continue
+        arr = numpy_helper.to_array(w_init)
+        if arr.size > 0:
+            max_abs = max(max_abs, float(np.max(np.abs(arr))))
+    return max_abs
+
+
+def select_nodes_to_exclude(
+    onnx_model,
+    *,
+    quant_scope: str = "auto",
+    exclude_stem_and_head: bool = True,
+    decoder_weight_threshold: float = DEFAULT_DECODER_WEIGHT_MAX_THRESHOLD,
+) -> tuple[list[str], dict[str, Any]]:
+    """Select ONNX node names to keep in FP32 during Static INT8 QDQ quantization.
+
+    quant_scope:
+      - 'auto': keep shared_decoder + ConvTranspose + ink head in FP32 whenever
+        decoder Conv max |w| exceeds decoder_weight_threshold (e.g. Reader V4),
+        otherwise quantize encoder + decoder while excluding stem, ConvTranspose,
+        and the final ink head.
+      - 'all': quantize encoder + decoder (excluding stem, ConvTranspose, and ink
+        head when exclude_stem_and_head=True).
+      - 'encoder': quantize only the heavy 2D encoder; keep stem, shared_decoder
+        (including InstanceNormalization and ConvTranspose), and ink head in FP32.
+    """
+    scope = quant_scope.lower()
+    if scope not in ("auto", "all", "encoder"):
+        raise ValueError(
+            f"Unsupported quant_scope: {quant_scope!r} (expected 'auto', 'all', or 'encoder')"
+        )
+
+    decoder_max_w = inspect_decoder_weight_max(onnx_model)
+    auto_triggered = scope == "auto" and decoder_max_w > float(decoder_weight_threshold)
+    resolved_scope = "encoder" if (scope == "encoder" or auto_triggered) else "all"
+
+    graph_outputs = {o.name for o in onnx_model.graph.output}
+    nodes_to_exclude: list[str] = []
+    for node in onnx_model.graph.node:
+        is_stem = "depth_fusion" in node.name
+        is_head = (
+            "task_heads" in node.name
+            or "/ink/" in node.name
+            or node.name.endswith("/ink")
+            or any(out_name in graph_outputs for out_name in node.output)
+        )
+        is_conv_transpose = node.op_type == "ConvTranspose" or "transpconvs" in node.name
+        is_decoder = "shared_decoder" in node.name
+
+        if resolved_scope == "encoder":
+            if (exclude_stem_and_head and is_stem) or is_decoder or is_conv_transpose or is_head:
+                nodes_to_exclude.append(node.name)
+        elif exclude_stem_and_head:
+            if is_stem or is_head or is_conv_transpose:
+                nodes_to_exclude.append(node.name)
+
+    meta: dict[str, Any] = {
+        "quant_scope_requested": scope,
+        "quant_scope_resolved": resolved_scope,
+        "decoder_max_abs_weight": round(decoder_max_w, 4),
+        "auto_decoder_fp32_triggered": auto_triggered,
+    }
+    return nodes_to_exclude, meta
+
+
 def quantize_onnx_int8_qdq(
     fp32_onnx_path: str | Path,
     out_int8_path: str | Path,
@@ -124,11 +213,15 @@ def quantize_onnx_int8_qdq(
     *,
     exclude_stem_and_head: bool = True,
     per_channel: bool = True,
-) -> dict[str, int | str]:
+    quant_scope: str = "auto",
+    decoder_weight_threshold: float = DEFAULT_DECODER_WEIGHT_MAX_THRESHOLD,
+) -> dict[str, Any]:
     """Quantize an FP32 ONNX model to Static INT8 QDQ.
 
-    By default, excludes the 3D depth-fusion stem, ConvTranspose2d upsampling,
-    and final 1x1 ink head to preserve subtle 3D ink contrast.
+    By default (quant_scope='auto'), excludes the 3D depth-fusion stem,
+    ConvTranspose2d upsampling, and final 1x1 ink head (/network/ink/Conv),
+    and automatically keeps the entire shared_decoder in FP32 when decoder
+    weights exceed safe INT8 dynamic range (e.g. Reader V4).
     """
     import onnx
     from onnxruntime.quantization import (
@@ -148,17 +241,12 @@ def quantize_onnx_int8_qdq(
     onnx_model = onnx.load(str(fp32_p))
     input_name = onnx_model.graph.input[0].name
 
-    nodes_to_exclude: list[str] = []
-    if exclude_stem_and_head:
-        nodes_to_exclude = [
-            n.name
-            for n in onnx_model.graph.node
-            if (
-                "depth_fusion" in n.name
-                or "task_heads" in n.name
-                or n.op_type == "ConvTranspose"
-            )
-        ]
+    nodes_to_exclude, scope_meta = select_nodes_to_exclude(
+        onnx_model,
+        quant_scope=quant_scope,
+        exclude_stem_and_head=exclude_stem_and_head,
+        decoder_weight_threshold=decoder_weight_threshold,
+    )
 
     class _ORTReader(CalibrationDataReader):
         def __init__(self, inner: PatchCalibrationReader) -> None:
@@ -186,6 +274,7 @@ def quantize_onnx_int8_qdq(
         "int8_path": str(int8_p),
         "excluded_nodes": len(nodes_to_exclude),
         "calibration_tiles": len(calibration_tiles),
+        **scope_meta,
     }
 
 

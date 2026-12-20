@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vesuvius-lite"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast CPU/MPS inference, Conv-LoRA adaptation, and ink sanity-check audits for public MIT Vesuvius 2.5D ink models."
 readme = "README.md"
 license = { text = "MIT" }

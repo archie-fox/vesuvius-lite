@@ -83,3 +83,28 @@ def test_cli_infer_onnx_with_reversed_chiral_output(
     assert out_fwd.exists() and out_rev.exists()
     assert np.load(out_fwd).shape == (40, 40)
     assert np.load(out_rev).shape == (40, 40)
+
+
+def test_cli_export_parser_accepts_quant_scope() -> None:
+    from vesuvius_lite.cli import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "export",
+            "--checkpoint",
+            "m.pth",
+            "--out-fp32",
+            "m.onnx",
+            "--out-int8",
+            "m_int8.onnx",
+            "--synthetic-calib",
+            "--quant-scope",
+            "encoder",
+        ]
+    )
+    assert args.quant_scope == "encoder"
+    args_default = parser.parse_args(
+        ["export", "--checkpoint", "m.pth", "--out-fp32", "m.onnx"]
+    )
+    assert args_default.quant_scope == "auto"

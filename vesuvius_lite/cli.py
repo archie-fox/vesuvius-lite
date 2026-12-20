@@ -76,12 +76,21 @@ def _cmd_export(args: argparse.Namespace) -> int:
         else:
             raise ValueError("--out-int8 requires either --calib-dir or --synthetic-calib")
 
-        qinfo = quantize_onnx_int8_qdq(fp32_path, args.out_int8, calib_tiles)
+        qinfo = quantize_onnx_int8_qdq(
+            fp32_path,
+            args.out_int8,
+            calib_tiles,
+            quant_scope=args.quant_scope,
+        )
         int8_p = Path(args.out_int8)
         res["out_int8"] = str(int8_p)
         res["int8_mb"] = round(int8_p.stat().st_size / (1024 * 1024), 2)
         res["excluded_nodes"] = qinfo["excluded_nodes"]
         res["calibration_tiles"] = qinfo["calibration_tiles"]
+        res["quant_scope_requested"] = qinfo["quant_scope_requested"]
+        res["quant_scope_resolved"] = qinfo["quant_scope_resolved"]
+        res["decoder_max_abs_weight"] = qinfo["decoder_max_abs_weight"]
+        res["auto_decoder_fp32_triggered"] = qinfo["auto_decoder_fp32_triggered"]
 
     _emit(res, args.json)
     return 0
@@ -275,6 +284,12 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--input-depth", type=int, default=17, help="Input Z depth (default: 17).")
     pe.add_argument("--tile-size", type=int, default=256, help="Export tile size (default: 256).")
     pe.add_argument("--opset", type=int, default=18, help="ONNX opset version (default: 18).")
+    pe.add_argument(
+        "--quant-scope",
+        choices=("auto", "all", "encoder"),
+        default="auto",
+        help="INT8 quantization scope: auto (FP32 decoder guard for Reader V4), all, or encoder (default: auto).",
+    )
 
     # infer
     pi = sub.add_parser("infer", help="Run tiled streaming ink inference on a CT subvolume.")
