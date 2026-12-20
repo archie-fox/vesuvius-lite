@@ -16,7 +16,48 @@ from typing import Any, Callable, Sequence
 import numpy as np
 from PIL import Image
 
-from .model import normalize_stack_zscore, sigmoid
+
+def normalize_stack_zscore(stack_dhw: np.ndarray) -> np.ndarray:
+    """Standard per-tile z-score normalization used by Reader V3/V4 and Argus V3."""
+    x = stack_dhw.astype(np.float32, copy=False)
+    mean = float(x.mean())
+    std = float(x.std())
+    return (x - mean) / max(std, 1e-6)
+
+
+def sigmoid(x: np.ndarray) -> np.ndarray:
+    """Numerically stable sigmoid for numpy arrays."""
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -40.0, 40.0)))
+
+
+def apply_antiflood_q75(logits: np.ndarray, threshold: float = -2.0) -> np.ndarray:
+    """Monotonic logit excess centering (AF_Q75).
+
+    Shifts logits down by max(0, q75(logits) - threshold). Because this is a
+    constant additive shift across the map, it is strictly order-preserving
+    (0.0000 within-patch ROC-AUC loss) while suppressing high-bias OOD
+    blank-sheet flooding.
+    """
+    z = np.asarray(logits, dtype=np.float32)
+    if z.size == 0:
+        return z.copy()
+    q75 = float(np.percentile(z, 75.0))
+    excess = max(0.0, q75 - float(threshold))
+    return (z - np.float32(excess)).astype(np.float32, copy=False)
+
+
+def fit_stack_depth(stack_dhw: np.ndarray, target_depth: int | None) -> np.ndarray:
+    """Center-crop or zero-pad a (D, H, W) stack along depth to match target_depth."""
+    if target_depth is None or stack_dhw.shape[0] == target_depth:
+        return stack_dhw
+    d, h, w = stack_dhw.shape
+    if d > target_depth:
+        start = (d - target_depth) // 2
+        return stack_dhw[start : start + target_depth]
+    pad_total = target_depth - d
+    pad_before = pad_total // 2
+    pad_after = pad_total - pad_before
+    return np.pad(stack_dhw, ((pad_before, pad_after), (0, 0), (0, 0)), mode="edge")
 
 ARM64_BF16_CONV3D_WARNING = (
     "PyTorch CPU bfloat16 autocast triggers a ~144x slower scalar Conv3d fallback "
@@ -296,6 +337,10 @@ class ONNXInkRunner:
             providers=["CPUExecutionProvider"],
         )
         self.input_name = self.session.get_inputs()[0].name
+        in_shape = self.session.get_inputs()[0].shape
+        self.expected_input_depth: int | None = (
+            int(in_shape[2]) if len(in_shape) >= 3 and isinstance(in_shape[2], int) else None
+        )
 
     def predict_logits(self, x_b1dhw: np.ndarray) -> np.ndarray:
         x = np.ascontiguousarray(x_b1dhw, dtype=np.float32)
@@ -414,3 +459,43 @@ def tiled_predict_2d(
             wsum[y0 : y0 + th, x0 : x0 + tw] += ww
 
     return acc / np.maximum(wsum, 1e-6)
+
+
+def predict_stack_2d(
+    runner: Any,
+    stack_dhw: np.ndarray,
+    *,
+    tile_size: int = 256,
+    stride: int = 192,
+    antiflood: bool = False,
+    antiflood_threshold: float = -2.0,
+    return_logits: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Run tiled 2D inference on a (D, H, W) stack with optional AF_Q75 antiflood.
+
+    When antiflood=True (or return_logits=True), tiles are blended in logit space,
+    AF_Q75 excess centering is applied to the stitched logit map, and sigmoid is
+    applied once at the end.
+    """
+    expected_d = getattr(runner, "expected_input_depth", None)
+    st = fit_stack_depth(stack_dhw, expected_d)
+    if antiflood or return_logits:
+        logits = tiled_predict_2d(
+            runner.predict_logits,
+            st,
+            tile_size=tile_size,
+            stride=stride,
+            input_depth=st.shape[0],
+        )
+        if antiflood:
+            logits = apply_antiflood_q75(logits, threshold=antiflood_threshold)
+        prob = sigmoid(logits)
+        return (prob, logits) if return_logits else prob
+
+    return tiled_predict_2d(
+        runner.predict_probs,
+        st,
+        tile_size=tile_size,
+        stride=stride,
+        input_depth=st.shape[0],
+    )

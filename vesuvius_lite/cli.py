@@ -1,4 +1,4 @@
-"""Unified CLI for vesuvius-lite: export, infer, lora, and audit."""
+"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, lora, and audit."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PIL import Image
 
 from . import __version__
 from .audit import run_blank_fp_check, run_chiral_check, run_z2_check
+from .hub import DEFAULT_HF_REPO
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> None:
@@ -29,16 +30,61 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
 
 def _save_prob_map(prob: np.ndarray, out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if out_path.suffix.lower() == ".npy":
+    suf = out_path.suffix.lower()
+    if suf == ".npy":
         np.save(out_path, prob.astype(np.float32))
+    elif suf in (".tif", ".tiff"):
+        try:
+            import tifffile
+
+            tifffile.imwrite(str(out_path), prob.astype(np.float32))
+        except ImportError:
+            u8 = np.rint(np.clip(prob, 0.0, 1.0) * 255.0).astype(np.uint8)
+            Image.fromarray(u8, mode="L").save(out_path)
     else:
         u8 = np.rint(np.clip(prob, 0.0, 1.0) * 255.0).astype(np.uint8)
         Image.fromarray(u8, mode="L").save(out_path)
 
 
+def _load_input_stack(args: argparse.Namespace) -> tuple[np.ndarray, dict[str, Any] | None]:
+    """Load CT stack either from --input or by streaming --tifxyz + --zarr."""
+    has_input = bool(getattr(args, "input", None))
+    has_stream = bool(getattr(args, "tifxyz", None) or getattr(args, "zarr", None))
+    if has_input and has_stream:
+        raise ValueError("Provide either --input OR (--tifxyz and --zarr), not both.")
+    if has_stream:
+        if not (getattr(args, "tifxyz", None) and getattr(args, "zarr", None)):
+            raise ValueError("Streaming mode requires both --tifxyz and --zarr.")
+        from .s3_stream import extract_tifxyz_slab
+
+        direction = getattr(args, "direction", "forward")
+        extract_dir = "reverse" if direction == "reverse" else "forward"
+        slab, stream_info = extract_tifxyz_slab(
+            args.tifxyz,
+            args.zarr,
+            layers=args.layers,
+            step=args.step,
+            direction=extract_dir,
+            level=args.zarr_level,
+            max_cache_mb=args.cache_mb,
+        )
+        return slab, stream_info
+    if not has_input:
+        raise ValueError("Missing input: provide --input or (--tifxyz and --zarr).")
+
+    from .onnx_runner import load_stack_array
+
+    return load_stack_array(args.input, key=args.key), None
+
+
 def _cmd_export(args: argparse.Namespace) -> int:
-    from .model import load_public_reader, normalize_stack_zscore
-    from .onnx_runner import export_onnx_fp32, load_stack_array, quantize_onnx_int8_qdq
+    from .model import load_public_reader
+    from .onnx_runner import (
+        export_onnx_fp32,
+        load_stack_array,
+        normalize_stack_zscore,
+        quantize_onnx_int8_qdq,
+    )
 
     model = load_public_reader(args.checkpoint, input_depth=args.input_depth)
     fp32_path = export_onnx_fp32(
@@ -96,56 +142,143 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_infer(args: argparse.Namespace) -> int:
-    from .model import load_public_reader
-    from .onnx_runner import ONNXInkRunner, PyTorchInkRunner, load_stack_array, tiled_predict_2d
+def _run_single_model_infer(
+    *,
+    command_name: str,
+    model_path: Path,
+    backend: str,
+    device: str,
+    args: argparse.Namespace,
+    extra_meta: dict[str, Any] | None = None,
+) -> int:
+    from .onnx_runner import ONNXInkRunner, predict_stack_2d
 
-    stack = load_stack_array(args.input, key=args.key)
-    model_path = Path(args.model)
-    backend = args.backend
-    if backend == "auto":
-        backend = "onnx" if model_path.suffix.lower() == ".onnx" else "pytorch"
+    stack, stream_info = _load_input_stack(args)
 
     if backend == "onnx":
-        runner = ONNXInkRunner(model_path, threads=args.threads)
+        runner: Any = ONNXInkRunner(model_path, threads=args.threads)
     else:
-        model = load_public_reader(model_path, input_depth=stack.shape[0])
-        runner = PyTorchInkRunner(model, device=args.device, threads=args.threads)
+        from .model import load_public_reader
+        from .onnx_runner import PyTorchInkRunner
 
-    prob = tiled_predict_2d(
-        runner.predict_probs,
+        model = load_public_reader(model_path, input_depth=stack.shape[0])
+        runner = PyTorchInkRunner(model, device=device, threads=args.threads)
+
+    prob = predict_stack_2d(
+        runner,
         stack,
         tile_size=args.tile_size,
         stride=args.stride,
-        input_depth=stack.shape[0],
+        antiflood=args.antiflood,
+        antiflood_threshold=args.antiflood_thr,
     )
     out_p = Path(args.out)
     _save_prob_map(prob, out_p)
 
     res: dict[str, Any] = {
-        "command": "infer",
+        "command": command_name,
         "backend": backend,
-        "device": "cpu" if backend == "onnx" else args.device,
+        "device": "cpu" if backend == "onnx" else device,
         "input_shape": list(stack.shape),
+        "antiflood": bool(args.antiflood),
         "out": str(out_p),
         "prob_max": round(float(prob.max()), 5),
         "prob_p995": round(float(np.percentile(prob, 99.5)), 5),
     }
+    if args.antiflood:
+        res["antiflood_threshold"] = float(args.antiflood_thr)
+    if stream_info is not None:
+        res["stream"] = stream_info
+    if extra_meta:
+        res.update(extra_meta)
 
-    if args.out_rev:
+    direction = getattr(args, "direction", "forward")
+    out_rev = args.out_rev
+    if direction == "both" and not out_rev:
+        out_rev = str(out_p.with_name(f"{out_p.stem}_rev{out_p.suffix}"))
+
+    if out_rev:
         rev_stack = stack[::-1].copy()
-        prob_rev = tiled_predict_2d(
-            runner.predict_probs,
+        prob_rev = predict_stack_2d(
+            runner,
             rev_stack,
             tile_size=args.tile_size,
             stride=args.stride,
-            input_depth=stack.shape[0],
+            antiflood=args.antiflood,
+            antiflood_threshold=args.antiflood_thr,
         )
-        out_rev_p = Path(args.out_rev)
+        out_rev_p = Path(out_rev)
         _save_prob_map(prob_rev, out_rev_p)
         res["out_rev"] = str(out_rev_p)
         res["rev_p995"] = round(float(np.percentile(prob_rev, 99.5)), 5)
 
+    _emit(res, args.json)
+    return 0
+
+
+def _cmd_infer(args: argparse.Namespace) -> int:
+    model_path = Path(args.model)
+    backend = args.backend
+    if backend == "auto":
+        backend = "onnx" if model_path.suffix.lower() == ".onnx" else "pytorch"
+    return _run_single_model_infer(
+        command_name="infer",
+        model_path=model_path,
+        backend=backend,
+        device=args.device,
+        args=args,
+    )
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from .hub import resolve_onnx_model
+
+    model_path, resolve_meta = resolve_onnx_model(
+        args.model,
+        hf_repo=args.hf_repo,
+        cache_dir=args.cache_dir,
+        local_dir=args.local_dir,
+        base_url=args.base_url,
+    )
+    return _run_single_model_infer(
+        command_name="run",
+        model_path=model_path,
+        backend="onnx",
+        device="cpu",
+        args=args,
+        extra_meta={"model_hub": resolve_meta},
+    )
+
+
+def _cmd_ensemble(args: argparse.Namespace) -> int:
+    from .ensemble import run_onnx_ensemble
+
+    model_specs = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not model_specs:
+        raise ValueError("--models must contain at least one comma-separated model path or preset")
+
+    stack, stream_info = _load_input_stack(args)
+    res = run_onnx_ensemble(
+        model_specs,
+        stack,
+        args.out_dir,
+        out_ensemble=args.out,
+        combine=args.combine,
+        auto_polarity=args.auto_polarity,
+        antiflood=args.antiflood,
+        antiflood_threshold=args.antiflood_thr,
+        min_ratio=args.min_ratio,
+        min_signal=args.min_signal,
+        threads=args.threads,
+        tile_size=args.tile_size,
+        stride=args.stride,
+        hf_repo=args.hf_repo,
+        cache_dir=args.cache_dir,
+        local_dir=args.local_dir,
+        base_url=args.base_url,
+    )
+    if stream_info is not None:
+        res["stream"] = stream_info
     _emit(res, args.json)
     return 0
 
@@ -264,10 +397,53 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0 if res["passed"] else 1
 
 
+def _add_input_and_stream_args(parser: argparse.ArgumentParser, *, include_direction: bool = True) -> None:
+    parser.add_argument("--input", default=None, help="Input (D, H, W) .npy/.npz or slice directory.")
+    parser.add_argument("--tifxyz", default=None, help="Surface mesh .tifxyz directory (x.tif, y.tif, z.tif).")
+    parser.add_argument("--zarr", default=None, help="HTTP/S3 OME-Zarr v2 URL or local Zarr v2 directory.")
+    parser.add_argument("--layers", type=int, default=17, help="Normal-offset slab layers for --tifxyz (default: 17).")
+    parser.add_argument("--step", type=float, default=1.0, help="Normal-offset voxel step for --tifxyz (default: 1.0).")
+    if include_direction:
+        parser.add_argument(
+            "--direction",
+            choices=("forward", "reverse", "both"),
+            default="forward",
+            help="Normal-offset slab direction for --tifxyz (default: forward).",
+        )
+    parser.add_argument("--zarr-level", default="0", help="OME-Zarr multiscale resolution level (default: 0).")
+    parser.add_argument("--cache-mb", type=float, default=512.0, help="Bounded LRU chunk cache cap in MB (default: 512).")
+    parser.add_argument("--key", default=None, help="Array key when reading .npz files.")
+
+
+def _add_antiflood_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--antiflood",
+        action="store_true",
+        help="Apply monotonic AF_Q75 logit excess centering (0.0000 ROC loss, suppresses blank-sheet flooding).",
+    )
+    parser.add_argument(
+        "--antiflood-thr",
+        type=float,
+        default=-2.0,
+        help="AF_Q75 logit excess threshold (default: -2.0).",
+    )
+
+
+def _add_hub_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--hf-repo",
+        default=DEFAULT_HF_REPO,
+        help=f"HuggingFace repo for pre-quantized INT8 ONNX models (default: {DEFAULT_HF_REPO}).",
+    )
+    parser.add_argument("--cache-dir", default=None, help="Local ONNX download cache directory.")
+    parser.add_argument("--local-dir", default=None, help="Optional local directory with staged ONNX files.")
+    parser.add_argument("--base-url", default=None, help="Optional custom HTTP base URL instead of HuggingFace.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="vesuvius-lite",
-        description="Fast CPU/MPS inference, Conv-LoRA adaptation, and ink sanity-check audits.",
+        description="Fast CPU/MPS inference, S3 OME-Zarr streaming, INT8 ensembling, Conv-LoRA, and audits.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
@@ -292,17 +468,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # infer
-    pi = sub.add_parser("infer", help="Run tiled streaming ink inference on a CT subvolume.")
+    pi = sub.add_parser("infer", help="Run tiled streaming ink inference on a CT stack or S3 Zarr + .tifxyz.")
     pi.add_argument("--model", required=True, help="Path to .onnx or .pth model.")
-    pi.add_argument("--input", required=True, help="Input (D, H, W) .npy/.npz or slice directory.")
-    pi.add_argument("--out", required=True, help="Output 2D probability map (.npy or .png).")
+    _add_input_and_stream_args(pi, include_direction=True)
+    pi.add_argument("--out", required=True, help="Output 2D probability map (.npy, .png, or .tif).")
     pi.add_argument("--out-rev", default=None, help="Optional reversed-Z probability map for chiral-check.")
     pi.add_argument("--backend", choices=("auto", "onnx", "pytorch"), default="auto")
     pi.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
     pi.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
     pi.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
     pi.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
-    pi.add_argument("--key", default=None, help="Array key when reading .npz files.")
+    _add_antiflood_args(pi)
+
+    # run (zero-PyTorch 1-command pre-quantized ONNX hub runner)
+    pr = sub.add_parser("run", help="Download a pre-quantized INT8 ONNX model and run CPU inference in 1 command.")
+    pr.add_argument(
+        "--model",
+        required=True,
+        help="Preset name (argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um) or local .onnx path.",
+    )
+    _add_input_and_stream_args(pr, include_direction=True)
+    pr.add_argument("--out", required=True, help="Output 2D probability map (.npy, .png, or .tif).")
+    pr.add_argument("--out-rev", default=None, help="Optional reversed-Z probability map for chiral-check.")
+    pr.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
+    pr.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
+    pr.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    _add_antiflood_args(pr)
+    _add_hub_args(pr)
+
+    # ensemble (zero-PyTorch multi-model INT8 ensemble + auto chiral mosaic)
+    pens = sub.add_parser("ensemble", help="Run a zero-PyTorch multi-model INT8 ONNX ensemble + chiral mosaic.")
+    pens.add_argument(
+        "--models",
+        required=True,
+        help="Comma-separated .onnx paths or preset names (e.g. argus-v3,reader-v3,reader-v4,scribble-pu).",
+    )
+    _add_input_and_stream_args(pens, include_direction=False)
+    pens.add_argument("--out-dir", required=True, help="Output directory for maps, mosaic PNG, and run_record.json.")
+    pens.add_argument("--out", default=None, help="Optional explicit path for ensemble probability map (.png/.tif/.npy).")
+    pens.add_argument("--combine", choices=("logit", "prob"), default="logit", help="Ensemble averaging space (default: logit).")
+    pens.add_argument("--auto-polarity", action="store_true", help="Run fwd & rev depth order and auto-flag reading side.")
+    pens.add_argument("--min-ratio", type=float, default=1.5, help="Min fwd/rev p995 ratio for polarity pass (default: 1.5).")
+    pens.add_argument("--min-signal", type=float, default=0.05, help="Min p995 signal for polarity pass (default: 0.05).")
+    pens.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
+    pens.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
+    pens.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    _add_antiflood_args(pens)
+    _add_hub_args(pens)
 
     # lora
     pl = sub.add_parser("lora", help="Inspect, fine-tune, or losslessly merge Conv-LoRA adapters.")
@@ -370,6 +582,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_export(args)
     if args.command == "infer":
         return _cmd_infer(args)
+    if args.command == "run":
+        return _cmd_run(args)
+    if args.command == "ensemble":
+        return _cmd_ensemble(args)
     if args.command == "lora":
         return _cmd_lora(args)
     if args.command == "audit":
