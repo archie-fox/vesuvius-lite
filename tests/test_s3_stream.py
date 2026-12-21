@@ -126,8 +126,6 @@ def test_http_remote_zarr_v2_streaming_via_local_server(tmp_path: Path) -> None:
     zarr_dir = _make_mock_ome_zarr(tmp_path / "http_vol.zarr", vol, chunks=(16, 16, 16), dim_sep="/")
     tif_dir = _make_mock_tifxyz(tmp_path / "surf.tifxyz", h=8, w=8, z_plane=16.0, y_offset=2.0, x_offset=2.0)
 
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
-
     class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002
             pass

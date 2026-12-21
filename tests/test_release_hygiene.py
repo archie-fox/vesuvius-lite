@@ -10,21 +10,24 @@ from pathlib import Path
 from PIL import Image
 
 import vesuvius_lite
+from vesuvius_lite.audit_pred import AUDIT_PRED_VERSION
 from vesuvius_lite.verify import VERIFY_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_consistency_across_package_and_pyproject() -> None:
-    assert vesuvius_lite.__version__ == "0.5.0"
+    assert vesuvius_lite.__version__ == "0.6.0"
     assert VERIFY_VERSION == vesuvius_lite.__version__
+    assert AUDIT_PRED_VERSION == vesuvius_lite.__version__
 
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.5.0"' in pyproject
+    assert 'version = "0.6.0"' in pyproject
 
     for py_file in (REPO_ROOT / "vesuvius_lite").glob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         assert '"0.4.0"' not in text, f"Stale hardcoded 0.4.0 in {py_file.name}"
+        assert '"0.5.0"' not in text, f"Stale hardcoded 0.5.0 in {py_file.name}"
         assert "vesuvius-lite/0.4.0" not in text, f"Stale User-Agent 0.4.0 in {py_file.name}"
 
 
@@ -47,7 +50,7 @@ def test_quickstart_notebook_valid_nbformat4_and_ast_clean() -> None:
         combined.append(src)
 
     full_code = "\n".join(combined)
-    for required in ("pip", "vesuvius-lite", "verify", "gt-audit", "bench"):
+    for required in ("pip", "vesuvius-lite", "verify", "gt-audit", "bench", "audit-pred"):
         assert required in full_code, f"Missing expected workflow token {required!r} in quickstart notebook"
 
     for forbidden_auth in ("drive.mount", "HF_TOKEN", "GOOGLE_API_KEY", "userdata.get"):
@@ -57,7 +60,9 @@ def test_quickstart_notebook_valid_nbformat4_and_ast_clean() -> None:
 def test_readme_assets_exist_and_are_valid_pngs() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     referenced = re.findall(r"!\[[^\]]*\]\((assets/[^)]+\.png)\)", readme)
-    assert len(referenced) >= 2
+    assert len(referenced) >= 4
+    assert "assets/audit_pred_pass_showcase.png" in referenced
+    assert "assets/audit_pred_fail_showcase.png" in referenced
     assert "assets/verify_card_pherc0841.png" in referenced
     assert "assets/gt_audit_pherc0814.png" in referenced
 
@@ -82,10 +87,12 @@ def test_zero_private_leak_guard_across_repo() -> None:
                 re.IGNORECASE,
             ),
         ),
-        ("bu_private_ids", re.compile(r"\bBU(?:" + "149|166|177|181" + r")\b", re.IGNORECASE)),
+        ("bu_private_ids", re.compile(r"\bBU(?:" + "1[4-9][0-9]|2[0-9][0-9]" + r")\b", re.IGNORECASE)),
         ("private_gf_tag", re.compile(r"\bGF\s*" + "v12" + r"\b", re.IGNORECASE)),
-        ("private_wave_tags", re.compile(r"\bWave-(?:" + "28|29|33" + r")\b", re.IGNORECASE)),
+        ("private_wave_tags", re.compile(r"\bWave-(?:" + "28|29|33|34" + r")\b", re.IGNORECASE)),
         ("private_scroll_tok", re.compile("02" + "57")),
+        ("private_wrap_tok", re.compile(r"\b" + "w0" + "36" + r"\b", re.IGNORECASE)),
+        ("private_pillars_tok", re.compile(r"\bPillars?\s*" + "[4-9]" + r"\b", re.IGNORECASE)),
         ("private_alt_dir", re.compile("alternat" + "ives/", re.IGNORECASE)),
         ("private_hf_repo", re.compile("vesuvius-3d-" + "ink", re.IGNORECASE)),
         ("private_home_path", re.compile(r"/(?:Users|home)/[^/\s]+/")),

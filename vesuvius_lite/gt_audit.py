@@ -29,12 +29,12 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 from scipy.stats import rankdata
 
-from .audit import EPS, _colorize, load_array, to_prob_and_u8
+from . import __version__
+from .audit import _colorize, load_array, to_prob_and_u8
 from .ensemble import _render_ct_slice_rgb
 from .hub import DEFAULT_HF_REPO
 from .onnx_runner import ONNXInkRunner, fit_stack_depth, load_stack_array
 from .verify import (
-    VERIFY_VERSION,
     _fit_panel,
     _load_font,
     _run_ensemble_on_slabs,
@@ -982,7 +982,7 @@ def save_gt_audit_strip_png(
 
     draw.rectangle((0, 0, cw, hdr_h), fill=(21, 26, 35))
     draw.line((0, hdr_h - 1, cw, hdr_h - 1), fill=(48, 56, 72), width=1)
-    draw.text((pad, 10), f"VESUVIUS-LITE v{VERIFY_VERSION}  |  GT QUALITY & DISAGREEMENT TRIAGE AUDIT", fill=(242, 246, 252), font=f_hdr)
+    draw.text((pad, 10), f"VESUVIUS-LITE v{__version__}  |  GT QUALITY & DISAGREEMENT TRIAGE AUDIT", fill=(242, 246, 252), font=f_hdr)
 
     auc_s = f"{triage['roc_auc']:.4f}" if triage.get("roc_auc") is not None else "n/a"
     cc = triage["category_counts"]
@@ -1001,8 +1001,16 @@ def save_gt_audit_strip_png(
     else:
         fw_txt = "GP2027: n/a"
         fw_bg = (68, 76, 92)
-    draw.rounded_rectangle((cw - pad - 165, 14, cw - pad, hdr_h - 14), radius=7, fill=fw_bg)
-    draw.text((cw - pad - 152, 23), fw_txt, fill=(255, 255, 255), font=f_title)
+    fw_x0, fw_y0, fw_x1, fw_y1 = cw - pad - 165, 14, cw - pad, hdr_h - 14
+    draw.rounded_rectangle((fw_x0, fw_y0, fw_x1, fw_y1), radius=7, fill=fw_bg)
+    fw_bb = draw.textbbox((0, 0), fw_txt, font=f_title)
+    fw_tw, fw_th = fw_bb[2] - fw_bb[0], fw_bb[3] - fw_bb[1]
+    draw.text(
+        (fw_x0 + (165 - fw_tw) // 2, fw_y0 + (fw_y1 - fw_y0 - fw_th) // 2 - 2),
+        fw_txt,
+        fill=(255, 255, 255),
+        font=f_title,
+    )
 
     # Overview row
     ov_y = hdr_h + pad
@@ -1099,7 +1107,7 @@ def save_gt_audit_strip_png(
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out_p)
+    canvas.save(out_p, optimize=True, compress_level=9)
     return out_p
 
 
@@ -1282,7 +1290,7 @@ def run_gt_audit(
     report: dict[str, Any] = {
         "mode": "gt-audit",
         "command": "gt-audit",
-        "version": VERIFY_VERSION,
+        "version": __version__,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "passed": passed,
         "firewall": firewall_res,

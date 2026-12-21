@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vesuvius-lite"
-version = "0.5.0"
-description = "Fast CPU/MPS inference, jump-safe S3 OME-Zarr streaming, INT8 ensembling, precision benchmarks, First Letters verification cards, GP2027 GT audits, and Conv-LoRA for public MIT Vesuvius ink models."
+version = "0.6.0"
+description = "Fast CPU/MPS inference, jump-safe S3 OME-Zarr streaming, INT8 ensembling, 3D ink prediction audits & papyrology plates, precision benchmarks, First Letters verification cards, GP2027 GT audits, and Conv-LoRA for public MIT Vesuvius ink models."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Archie Fox" }]
@@ -72,3 +72,11 @@ packages = ["vesuvius_lite"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

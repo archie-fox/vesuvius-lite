@@ -30,6 +30,7 @@ from .onnx_runner import ONNXInkRunner, fit_stack_depth, load_stack_array, predi
 
 DEFAULT_VERIFY_MODELS: tuple[str, ...] = ("argus-v3", "reader-v3", "reader-v4")
 VERIFY_VERSION = __version__
+MIN_OFFSHEET_BLEED_DEPTH: int = 21
 
 
 def _load_font(size: int = 13) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
@@ -218,8 +219,6 @@ def compute_chiral_lift(
 
     f_vals, r_vals = f[vm], r[vm]
     p99_f, p99_r = float(np.percentile(f_vals, 99.0)), float(np.percentile(r_vals, 99.0))
-    p995_f, p995_r = float(np.percentile(f_vals, 99.5)), float(np.percentile(r_vals, 99.5))
-    mean_f, mean_r = float(np.mean(f_vals)), float(np.mean(r_vals))
     sharp_f, sharp_r = compute_stroke_sharpness(f), compute_stroke_sharpness(r)
 
     if polarity == "forward":
@@ -286,6 +285,8 @@ def compute_offsheet_localization(
     offset_vx: int = 8,
     active_threshold: float = 0.25,
     exact_unpadded: bool = True,
+    stack_depth: int | None = None,
+    min_bleed_depth: int = MIN_OFFSHEET_BLEED_DEPTH,
     valid_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compare on-sheet (0 vx) candidate ink against (-offset, +offset) off-sheet layers."""
@@ -316,21 +317,92 @@ def compute_offsheet_localization(
     loc_ratio_p99 = float(p99_on / max(p99_off_max, 1e-4))
     bleed_fraction = float(act_off_max / max(act_on, 1e-4))
 
+    depth_int = int(stack_depth) if stack_depth is not None else None
+    min_d = max(1, int(min_bleed_depth))
+    short_stack_bleed_na = (
+        not exact_unpadded
+        and depth_int is not None
+        and depth_int < min_d
+    )
+
     return {
         "offset_vx": int(offset_vx),
-        "mode": "exact_subslab" if exact_unpadded else "edge_padded_shift",
+        "mode": (
+            "short_stack_na"
+            if short_stack_bleed_na
+            else ("exact_subslab" if exact_unpadded else "edge_padded_shift")
+        ),
         "exact_unpadded": bool(exact_unpadded),
+        "stack_depth": depth_int,
+        "min_bleed_depth": min_d,
+        "bleed_measurable": not short_stack_bleed_na,
+        "bleed_display": f"N/A (depth<{min_d})" if short_stack_bleed_na else f"{bleed_fraction * 100:.0f}%",
         "p99_minus": round(p99_minus, 5),
         "p99_on": round(p99_on, 5),
         "p99_plus": round(p99_plus, 5),
         "active_mean_minus": round(act_minus, 5),
         "active_mean_on": round(act_on, 5),
         "active_mean_plus": round(act_plus, 5),
-        "localization_ratio_active": round(loc_ratio_active, 4),
-        "localization_ratio_mean": round(loc_ratio_mean, 4),
-        "localization_ratio_p99": round(loc_ratio_p99, 4),
-        "bleed_fraction": round(bleed_fraction, 4),
+        "localization_ratio_active": None if short_stack_bleed_na else round(loc_ratio_active, 4),
+        "localization_ratio_mean": None if short_stack_bleed_na else round(loc_ratio_mean, 4),
+        "localization_ratio_p99": None if short_stack_bleed_na else round(loc_ratio_p99, 4),
+        "bleed_fraction": None if short_stack_bleed_na else round(bleed_fraction, 4),
         "dominant_offsheet": "minus" if act_minus >= act_plus else "plus",
+    }
+
+
+def format_offsheet_card_text(
+    off: dict[str, Any],
+    input_shape: Sequence[int] | None = None,
+    *,
+    min_bleed_depth: int = MIN_OFFSHEET_BLEED_DEPTH,
+) -> dict[str, str]:
+    """Format off-sheet panel subtitles and footer text, guarding shallow edge-padded stacks."""
+    dv = int(off["offset_vx"])
+    min_d = max(1, int(off.get("min_bleed_depth", min_bleed_depth)))
+    stack_d = off.get("stack_depth")
+    if stack_d is None and input_shape is not None and len(input_shape) == 3:
+        stack_d = int(input_shape[0])
+
+    bleed_na = (
+        off.get("bleed_measurable") is False
+        or off.get("bleed_fraction") is None
+        or (
+            not bool(off.get("exact_unpadded", True))
+            and stack_d is not None
+            and int(stack_d) < min_d
+        )
+    )
+    if bleed_na:
+        depth_tag = f"depth={int(stack_d)}<{min_d} edge-pad" if stack_d is not None else f"depth<{min_d} edge-pad"
+        return {
+            "minus_title": f"4. Off-Sheet (-{dv} vx, edge-pad)",
+            "minus_sub": f"p99={off['p99_minus']:.3f}  act={off['active_mean_minus']:.3f}",
+            "on_sub": f"p99={off['p99_on']:.3f}  act={off['active_mean_on']:.3f}  loc=N/A",
+            "plus_title": f"6. Off-Sheet (+{dv} vx, edge-pad)",
+            "plus_sub": f"p99={off['p99_plus']:.3f} act={off['active_mean_plus']:.3f} bleed=N/A (depth<{min_d})",
+            "footer": (
+                f"OFF-SHEET (-{dv}/0/+{dv} vx, {depth_tag}): "
+                f"-{dv}={off['active_mean_minus']:.3f}  0={off['active_mean_on']:.3f}  "
+                f"+{dv}={off['active_mean_plus']:.3f} | loc_ratio=N/A  bleed=N/A (depth<{min_d})"
+            ),
+        }
+
+    tag = "exact" if off.get("exact_unpadded", True) else "advisory/edge-pad"
+    loc_act = float(off["localization_ratio_active"])
+    bleed_pct = float(off["bleed_fraction"]) * 100.0
+    return {
+        "minus_title": f"4. Off-Sheet (-{dv} vx)",
+        "minus_sub": f"p99={off['p99_minus']:.3f}  cand_mean={off['active_mean_minus']:.3f}",
+        "on_sub": f"p99={off['p99_on']:.3f}  cand_mean={off['active_mean_on']:.3f}  loc={loc_act:.2f}x",
+        "plus_title": f"6. Off-Sheet (+{dv} vx)",
+        "plus_sub": f"p99={off['p99_plus']:.3f}  cand_mean={off['active_mean_plus']:.3f}  bleed={bleed_pct:.0f}%",
+        "footer": (
+            f"OFF-SHEET (-{dv}/0/+{dv} vx, {tag}): "
+            f"-{dv}={off['active_mean_minus']:.3f}  0={off['active_mean_on']:.3f}  "
+            f"+{dv}={off['active_mean_plus']:.3f} | loc_ratio={loc_act:.2f}x  "
+            f"bleed={bleed_pct:.1f}%"
+        ),
     }
 
 
@@ -371,7 +443,7 @@ def compute_tile_seam_score(prob_2d: np.ndarray, tile_size: int, stride: int) ->
         "hann_window": True,
         "n_internal_seams": len(y_seams) + len(x_seams),
         "seam_grad_ratio": round(seam_ratio, 4),
-        "seam_safe": bool(not seam_grads or stride <= tile_size // 2 or seam_ratio <= 1.35),
+        "seam_safe": bool(not seam_grads or seam_ratio <= 1.35),
     }
 
 
@@ -444,10 +516,19 @@ def classify_verification(
                     f"and single-sheet lock ({offsheet_metrics['localization_ratio_active']:.2f}x vs +/-{offsheet_metrics['offset_vx']}vx)"
                 )
             elif offsheet_metrics is not None:
-                reasons.append(
-                    f"strong chiral lift ({lift_p99:.2f}x p99 / {lift_act:.2f}x active); "
-                    f"off-sheet +/-{offsheet_metrics['offset_vx']}vx advisory (provide >=33 layers for unpadded bleed gate)"
-                )
+                if offsheet_metrics.get("bleed_measurable") is False or offsheet_metrics.get("bleed_fraction") is None:
+                    d_val = offsheet_metrics.get("stack_depth")
+                    min_d = int(offsheet_metrics.get("min_bleed_depth", MIN_OFFSHEET_BLEED_DEPTH))
+                    depth_note = f"depth={d_val}<{min_d}" if d_val is not None else f"depth<{min_d}"
+                    reasons.append(
+                        f"strong chiral lift ({lift_p99:.2f}x p99 / {lift_act:.2f}x active); "
+                        f"off-sheet +/-{offsheet_metrics['offset_vx']}vx bleed=N/A ({depth_note}; provide >=33 layers for unpadded bleed gate)"
+                    )
+                else:
+                    reasons.append(
+                        f"strong chiral lift ({lift_p99:.2f}x p99 / {lift_act:.2f}x active); "
+                        f"off-sheet +/-{offsheet_metrics['offset_vx']}vx advisory (provide >=33 layers for unpadded bleed gate)"
+                    )
             else:
                 reasons.append(
                     f"strong chiral lift ({lift_p99:.2f}x p99 / {lift_act:.2f}x active)"
@@ -540,24 +621,25 @@ def save_verify_card_png(
         ),
     ]
 
+    off_text: dict[str, str] | None = None
     if minus_prob is not None and plus_prob is not None and off is not None:
-        dv = off["offset_vx"]
+        off_text = format_offsheet_card_text(off, report.get("input_shape"))
         row2 = [
             (
-                f"4. Off-Sheet (-{dv} vx)",
-                f"p99={off['p99_minus']:.3f}  cand_mean={off['active_mean_minus']:.3f}",
+                off_text["minus_title"],
+                off_text["minus_sub"],
                 _fit_panel(_render_white_on_black_rgb(minus_prob, max_dim=max_panel_dim), panel_size),
                 (58, 66, 82),
             ),
             (
                 "5. On-Sheet Reference (0 vx)",
-                f"p99={off['p99_on']:.3f}  cand_mean={off['active_mean_on']:.3f}  loc={off['localization_ratio_active']:.2f}x",
+                off_text["on_sub"],
                 _fit_panel(pw_img, panel_size),
                 (46, 178, 108) if verdict == "PASS" else (210, 155, 35) if verdict == "BORDERLINE" else (215, 65, 75),
             ),
             (
-                f"6. Off-Sheet (+{dv} vx)",
-                f"p99={off['p99_plus']:.3f}  cand_mean={off['active_mean_plus']:.3f}  bleed={off['bleed_fraction'] * 100:.0f}%",
+                off_text["plus_title"],
+                off_text["plus_sub"],
                 _fit_panel(_render_white_on_black_rgb(plus_prob, max_dim=max_panel_dim), panel_size),
                 (58, 66, 82),
             ),
@@ -603,12 +685,10 @@ def save_verify_card_png(
         f"p99_ctrl={cm['p99_control']:.3f}  chiral_p99={cm['chiral_p99']:.3f}  side={cm['reading_side']}"
     )
     if off is not None:
-        tag = "exact" if off.get("exact_unpadded", True) else "advisory/edge-pad"
         line2 = (
-            f"OFF-SHEET (-{off['offset_vx']}/0/+{off['offset_vx']} vx, {tag}): "
-            f"-{off['offset_vx']}={off['active_mean_minus']:.3f}  0={off['active_mean_on']:.3f}  "
-            f"+{off['offset_vx']}={off['active_mean_plus']:.3f} | loc_ratio={off['localization_ratio_active']:.2f}x  "
-            f"bleed={off['bleed_fraction'] * 100:.1f}%"
+            off_text["footer"]
+            if off_text is not None
+            else format_offsheet_card_text(off, report.get("input_shape"))["footer"]
         )
     else:
         line2 = "OFF-SHEET CHECK: skipped (provide 3D CT volume or --prob-minus / --prob-plus)"
@@ -625,13 +705,13 @@ def save_verify_card_png(
     probe_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     max_text_w = cw - 2 * pad - 20
     footer_lines: list[tuple[str, tuple[int, int, int]]] = []
-    for l in _wrap_text(probe_draw, line1, f_meta, max_text_w, max_lines=2):
-        footer_lines.append((l, (224, 232, 245)))
-    for l in _wrap_text(probe_draw, line2, f_meta, max_text_w, max_lines=2):
-        footer_lines.append((l, (190, 206, 226)))
+    for ln in _wrap_text(probe_draw, line1, f_meta, max_text_w, max_lines=2):
+        footer_lines.append((ln, (224, 232, 245)))
+    for ln in _wrap_text(probe_draw, line2, f_meta, max_text_w, max_lines=2):
+        footer_lines.append((ln, (190, 206, 226)))
     v_col = (120, 232, 155) if verdict == "PASS" else (246, 202, 86) if verdict == "BORDERLINE" else (255, 118, 124)
-    for l in _wrap_text(probe_draw, line3_raw, f_meta, max_text_w, max_lines=2):
-        footer_lines.append((l, v_col))
+    for ln in _wrap_text(probe_draw, line3_raw, f_meta, max_text_w, max_lines=2):
+        footer_lines.append((ln, v_col))
 
     ftr_h = 20 + len(footer_lines) * 19
     ch = hdr_h + 2 * (ph + title_h + pad) + pad + ftr_h
@@ -642,7 +722,7 @@ def save_verify_card_png(
     # Top header banner
     draw.rectangle((0, 0, cw, hdr_h), fill=(21, 26, 35))
     draw.line((0, hdr_h - 1, cw, hdr_h - 1), fill=(48, 56, 72), width=1)
-    title_str = f"VESUVIUS-LITE v{VERIFY_VERSION}  |  FIRST LETTERS VERIFICATION CARD"
+    title_str = f"VESUVIUS-LITE v{__version__}  |  FIRST LETTERS VERIFICATION CARD"
     draw.text((pad, 11), title_str, fill=(242, 246, 252), font=f_hdr)
 
     cand_label = str(report.get("candidate_label", "candidate"))
@@ -682,7 +762,7 @@ def save_verify_card_png(
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out_p)
+    canvas.save(out_p, optimize=True, compress_level=9)
     return out_p
 
 
@@ -1047,6 +1127,7 @@ def run_verify(
                 plus_prob,
                 offset_vx=off_vx,
                 exact_unpadded=exact_off,
+                stack_depth=int(stack_dhw.shape[0]),
                 valid_mask=metric_mask,
             )
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import vesuvius_lite
 from vesuvius_lite.cli import main
 from vesuvius_lite.gt_audit import (
     GP2027_RESERVED_SCROLLS,
@@ -96,18 +97,18 @@ def test_gt_disagreement_triage_separates_missing_gt_model_fp_and_noisy_gt(tmp_p
     prob_minus[20:42, 75:125] = 0.08
     prob_plus[20:42, 75:125] = 0.07
 
-    # Region C: True Model FP #1 — symmetric crack / void (fails chiral lift ~1.0x + dark void)
+    # Region C: True Model FP #1 - symmetric crack / void (fails chiral lift ~1.0x + dark void)
     ct[75:95, 15:60] = 35.0
     prob[75:95, 15:60] = 0.86
     prob_rev[75:95, 15:60] = 0.84
 
-    # Region D: True Model FP #2 — off-sheet bleed across +/-8 vx (passes chiral, fails off-sheet!)
+    # Region D: True Model FP #2 - off-sheet bleed across +/-8 vx (passes chiral, fails off-sheet!)
     prob[75:95, 95:140] = 0.85
     prob_rev[75:95, 95:140] = 0.12
     prob_minus[75:95, 95:140] = 0.80
     prob_plus[75:95, 95:140] = 0.78
 
-    # Region E: Likely Noisy GT — GT=1 sitting squarely over dark air void with near-zero prob
+    # Region E: Likely Noisy GT - GT=1 sitting squarely over dark air void with near-zero prob
     ct[120:142, 60:105] = 28.0
     gt[120:142, 60:105] = 1
     prob[120:142, 60:105] = 0.03
@@ -261,6 +262,7 @@ def test_gt_audit_3d_volume_and_normal_fold_and_cli_aliases(
     )
     assert rc_m == 0
     out_payload = json.loads(capsys.readouterr().out)
+    assert out_payload["version"] == vesuvius_lite.__version__
     assert out_payload["firewall"]["firewall_score"] == "0/13"
     assert out_payload["triage"]["controls_used"]["chiral_rev"] is True
     assert out_payload["triage"]["controls_used"]["offsheet_pm"] is True

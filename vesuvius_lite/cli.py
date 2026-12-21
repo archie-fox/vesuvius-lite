@@ -1,4 +1,4 @@
-"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, bench, verify, gt-audit, lora, and audit."""
+"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, bench, verify, gt-audit, audit-pred, lora, and audit."""
 
 from __future__ import annotations
 
@@ -560,9 +560,49 @@ def _cmd_gt_audit(args: argparse.Namespace) -> int:
     return 0 if res["passed"] else 1
 
 
+def _cmd_audit_pred(args: argparse.Namespace) -> int:
+    from .audit_pred import run_audit_pred
+
+    crop_zyx_raw = _parse_int_tuple(args.crop_zyx, 3, "--crop-zyx")
+    crop_size_raw = _parse_int_tuple(args.crop_size, 3, "--crop-size") or (64, 256, 256)
+    crop_zyx = (crop_zyx_raw[0], crop_zyx_raw[1], crop_zyx_raw[2]) if crop_zyx_raw else None
+    crop_size = (crop_size_raw[0], crop_size_raw[1], crop_size_raw[2])
+
+    res = run_audit_pred(
+        pred_path=args.pred,
+        ct_path=args.ct,
+        pred_zflip_path=args.pred_zflip,
+        out_dir=args.out_dir,
+        pred_key=args.pred_key,
+        ct_key=args.ct_key,
+        zarr_level=args.zarr_level,
+        crop_zyx=crop_zyx,
+        crop_size=crop_size,
+        cache_mb=args.cache_mb,
+        z_axis=args.z_axis,
+        unflip_z=not args.no_unflip,
+        z2_tol=args.z2_tol,
+        ply_min=args.ply_min,
+        ply_max=args.ply_max,
+        nominal_offset=args.nominal_offset,
+        min_suppression_ratio=args.min_suppression,
+        tile_size=args.tile_size,
+        tile_stride=args.tile_stride,
+        voxel_um=args.voxel_um,
+        label=args.label,
+        skip_plate=args.skip_plate,
+    )
+    _emit(res, args.json)
+    if args.strict:
+        return 0 if res["verdict"] == "PASS" else 1
+    return 0 if res["verdict"] != "FAIL" else 1
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
     if args.audit_mode == "gt-audit":
         return _cmd_gt_audit(args)
+    if args.audit_mode == "pred":
+        return _cmd_audit_pred(args)
     if args.audit_mode == "chiral-check":
         res = run_chiral_check(
             args.fwd,
@@ -700,6 +740,32 @@ def _add_gt_audit_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out-dir", default=None, help="Output directory for gt_audit_report.json and gt_audit_strip.png.")
     _add_antiflood_args(parser)
     _add_hub_args(parser)
+
+
+def _add_audit_pred_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--pred", required=True, help="3D ink prediction volume (.tif, .npy, .npz, .zarr, or slice dir).")
+    parser.add_argument("--ct", default=None, help="Optional matching 3D CT volume for air-crack/void-rim FP audit and overlay.")
+    parser.add_argument("--pred-zflip", default=None, help="Optional Z-flipped prediction volume for exact Z2 flip-consistency check.")
+    parser.add_argument("--out-dir", default=None, help="Output directory for audit_plate.png and audit_pred_report.json.")
+    parser.add_argument("--pred-key", default=None, help="Array key when reading --pred / --pred-zflip .npz files.")
+    parser.add_argument("--ct-key", default=None, help="Array key when reading --ct .npz files.")
+    parser.add_argument("--zarr-level", default="0", help="OME-Zarr multiscale level (default: 0).")
+    parser.add_argument("--crop-zyx", default=None, help="Optional Z,Y,X crop center for large volumes or .zarr stores.")
+    parser.add_argument("--crop-size", default="64,256,256", help="Crop D,H,W shape for --crop-zyx (default: 64,256,256).")
+    parser.add_argument("--cache-mb", type=float, default=256.0, help="LRU chunk cache cap in MB for .zarr inputs (default: 256).")
+    parser.add_argument("--z-axis", type=int, choices=(0, 1, 2), default=0, help="Depth/sheet-normal axis (default: 0).")
+    parser.add_argument("--no-unflip", action="store_true", help="Do not unflip --pred-zflip along --z-axis before comparison.")
+    parser.add_argument("--z2-tol", type=float, default=1e-3, help="Max abs diff tolerance for exact Z2 PASS (default: 1e-3).")
+    parser.add_argument("--ply-min", type=int, default=6, help="Min off-sheet cross-ply offset in voxels (default: 6).")
+    parser.add_argument("--ply-max", type=int, default=10, help="Max off-sheet cross-ply offset in voxels (default: 10).")
+    parser.add_argument("--nominal-offset", type=int, default=8, help="Nominal cross-ply offset for plate guides (default: 8).")
+    parser.add_argument("--min-suppression", type=float, default=2.0, help="Min peak-to-offsheet suppression ratio for PASS (default: 2.0).")
+    parser.add_argument("--tile-size", type=int, default=None, help="Optional inference tile size for seam checks (default: auto-scan).")
+    parser.add_argument("--tile-stride", type=int, default=None, help="Optional tile stride for 50%%-overlap seam checks.")
+    parser.add_argument("--voxel-um", type=float, default=8.0, help="Voxel size in microns for physical scale bar (default: 8.0).")
+    parser.add_argument("--label", default=None, help="Optional sample label printed on audit_plate.png.")
+    parser.add_argument("--skip-plate", action="store_true", help="Skip rendering audit_plate.png (write JSON report only).")
+    parser.add_argument("--strict", action="store_true", help="Return exit code 1 on WARN as well as FAIL.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -888,6 +954,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_gt_audit_args(pgt)
 
+    # audit-pred (fast zero-PyTorch 3D ink prediction diagnostic + papyrology plate)
+    pap = sub.add_parser(
+        "audit-pred",
+        help="Audit any 3D ink prediction volume (+/-8vx bleed, Z2, air-crack FPs, seams, calibration) + Papyrology Plate PNG.",
+    )
+    _add_audit_pred_args(pap)
+
     # lora
     pl = sub.add_parser("lora", help="Inspect, fine-tune, or losslessly merge Conv-LoRA adapters.")
     lsub = pl.add_subparsers(dest="lora_mode", required=True)
@@ -951,6 +1024,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_gt_audit_args(ag)
 
+    ap = asub.add_parser(
+        "pred",
+        help="Audit a 3D ink prediction volume + render Papyrology Plate PNG (alias for `vesuvius-lite audit-pred`).",
+    )
+    _add_audit_pred_args(ap)
+
     return p
 
 
@@ -983,6 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_verify(args)
     if args.command == "gt-audit":
         return _cmd_gt_audit(args)
+    if args.command == "audit-pred":
+        return _cmd_audit_pred(args)
     if args.command == "lora":
         return _cmd_lora(args)
     if args.command == "audit":

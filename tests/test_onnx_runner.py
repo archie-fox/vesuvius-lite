@@ -132,6 +132,7 @@ def test_auto_decoder_fp32_guard_triggers_on_high_range_decoder(
     tiny_model: Local3DStem2DUNet, tmp_path: Path
 ) -> None:
     import copy
+
     import onnx
 
     rng = np.random.default_rng(42)
@@ -257,6 +258,7 @@ def test_dynconv_auto_decoder_fp32_guard(
     tiny_model: Local3DStem2DUNet, tmp_path: Path
 ) -> None:
     import copy
+
     import onnx
 
     benign = copy.deepcopy(tiny_model)

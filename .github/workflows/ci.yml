@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Python and dependencies
+        run: uv sync --extra onnx --extra stream --group dev
+      - name: Lint with Ruff
+        run: uvx ruff check vesuvius_lite tests
+      - name: Run pytest (bounded CPU)
+        env:
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        run: uv run pytest -v

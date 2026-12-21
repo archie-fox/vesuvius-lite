@@ -9,15 +9,19 @@ import numpy as np
 import tifffile
 from PIL import Image
 
+import vesuvius_lite
 from vesuvius_lite.cli import main
 from vesuvius_lite.onnx_runner import export_onnx_fp32, load_stack_array, tiled_predict_2d
 from vesuvius_lite.verify import (
+    MIN_OFFSHEET_BLEED_DEPTH,
     classify_verification,
     compute_chiral_lift,
     compute_offsheet_localization,
     compute_tile_seam_score,
     extract_depth_offset_slab,
+    format_offsheet_card_text,
     run_verify,
+    save_verify_card_png,
 )
 
 
@@ -277,3 +281,120 @@ def test_cli_verify_onnx_end_to_end_with_crop_zyx_and_zarr(
     assert pz["stream"]["mode"] == "zarr_zyx_patch"
     assert pz["output_shape"] == [16, 16]
     assert Path(pz["outputs"]["verify_card"]).is_file()
+
+
+def test_short_stack_offsheet_bleed_na_guard_and_dynamic_version(
+    tiny_model, tmp_path: Path
+) -> None:
+    ink = _make_letter_prob(peak=0.90, bg=0.02)
+    quiet = np.full((128, 128), 0.04, dtype=np.float32)
+    bleed_like = _make_letter_prob(peak=0.83, bg=0.03)
+
+    # 1. Shallow 17-layer chip (< 21 slices) cannot clear +/-8 vx without edge-padding -> bleed=N/A (depth<21)
+    ch, read, ctrl, chiral = compute_chiral_lift(ink, quiet)
+    off_short = compute_offsheet_localization(
+        read,
+        bleed_like,
+        bleed_like,
+        offset_vx=8,
+        exact_unpadded=False,
+        stack_depth=17,
+    )
+    assert MIN_OFFSHEET_BLEED_DEPTH == 21
+    assert off_short["mode"] == "short_stack_na"
+    assert off_short["bleed_measurable"] is False
+    assert off_short["bleed_fraction"] is None
+    assert off_short["localization_ratio_active"] is None
+    assert off_short["bleed_display"] == "N/A (depth<21)"
+
+    verdict = classify_verification(ch, off_short)
+    assert verdict["verdict"] == "PASS"
+    assert verdict["checks"]["offsheet_ok"] is None
+    assert "bleed=N/A (depth=17<21" in verdict["reasons"][0]
+
+    card_txt = format_offsheet_card_text(off_short, input_shape=[17, 128, 128])
+    assert "bleed=N/A (depth<21)" in card_txt["plus_sub"]
+    assert "loc=N/A" in card_txt["on_sub"]
+    assert "bleed=N/A (depth<21)" in card_txt["footer"]
+    assert "loc_ratio=N/A" in card_txt["footer"]
+    assert "%" not in card_txt["plus_sub"]
+    assert "%" not in card_txt["footer"]
+
+    # Legacy/partial dict without bleed_measurable still guards when input_shape[0] < 21 and exact_unpadded=False
+    legacy_short_off = {
+        "offset_vx": 8,
+        "exact_unpadded": False,
+        "p99_minus": 0.87,
+        "p99_on": 0.88,
+        "p99_plus": 0.89,
+        "active_mean_minus": 0.80,
+        "active_mean_on": 0.87,
+        "active_mean_plus": 0.70,
+        "localization_ratio_active": 1.09,
+        "bleed_fraction": 0.92,
+    }
+    legacy_txt = format_offsheet_card_text(legacy_short_off, input_shape=[17, 256, 256])
+    assert "bleed=N/A (depth<21)" in legacy_txt["plus_sub"]
+    assert "92%" not in legacy_txt["plus_sub"]
+    assert "92%" not in legacy_txt["footer"]
+
+    # Card render succeeds with dynamic package __version__ and short-stack N/A labels
+    card_p = tmp_path / "short_stack_card.png"
+    save_verify_card_png(
+        card_p,
+        ct_mid=np.full((128, 128), 120.0, dtype=np.float32),
+        reading_prob=read,
+        control_prob=ctrl,
+        chiral_prob=chiral,
+        minus_prob=bleed_like,
+        plus_prob=bleed_like,
+        report={
+            "version": vesuvius_lite.__version__,
+            "candidate_label": "short_17_chip",
+            "verdict": verdict["verdict"],
+            "reasons": verdict["reasons"],
+            "chiral_mode": "depth-reverse",
+            "input_shape": [17, 128, 128],
+            "chiral": ch,
+            "offsheet": off_short,
+            "tile_safety": {"tile_size": 256, "tile_stride": 128, "overlap_pct": 50.0, "seam_grad_ratio": 1.0},
+            "models": [{"name": "argus-v3"}],
+        },
+    )
+    assert card_p.is_file()
+
+    # 2. Exact unpadded 33-layer stack remains measurable and displays numeric bleed%
+    off_full = compute_offsheet_localization(
+        read,
+        quiet,
+        quiet,
+        offset_vx=8,
+        exact_unpadded=True,
+        stack_depth=33,
+    )
+    assert off_full["bleed_measurable"] is True
+    assert isinstance(off_full["bleed_fraction"], float)
+    full_txt = format_offsheet_card_text(off_full, input_shape=[33, 128, 128])
+    assert "bleed=" in full_txt["plus_sub"] and "%" in full_txt["plus_sub"]
+    assert "N/A" not in full_txt["plus_sub"]
+
+    # 3. End-to-end run_verify on a thin 17-layer ONNX stack triggers the short-stack bleed=N/A guard
+    onnx_p = export_onnx_fp32(tiny_model, tmp_path / "tiny_d17.onnx", input_depth=17, tile_size=16)
+    thin_vol = np.random.default_rng(23).integers(40, 200, size=(17, 32, 32), dtype=np.uint8)
+    rep = run_verify(
+        out_dir=tmp_path / "verify_thin17",
+        stack_dhw=thin_vol,
+        model_specs=[onnx_p],
+        depth_offset=8,
+        tile_size=16,
+        tile_stride=8,
+        threads=2,
+        candidate_label="thin_17_test",
+    )
+    assert rep["version"] == vesuvius_lite.__version__
+    assert rep["offsheet"]["exact_unpadded"] is False
+    assert rep["offsheet"]["stack_depth"] == 17
+    assert rep["offsheet"]["bleed_measurable"] is False
+    assert rep["offsheet"]["bleed_fraction"] is None
+    assert rep["offsheet"]["bleed_display"] == "N/A (depth<21)"
+    assert Path(rep["outputs"]["verify_card"]).is_file()

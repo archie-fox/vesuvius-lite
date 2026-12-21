@@ -1,8 +1,8 @@
-"""vesuvius-lite: fast CPU/MPS inference, S3 Zarr streaming, ensembling, verification cards, GT audits, and Conv-LoRA."""
+"""vesuvius-lite: fast CPU/MPS inference, S3 Zarr streaming, ensembling, 3D prediction audits, verification cards, GT audits, and Conv-LoRA."""
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .audit import (
     load_array,
@@ -11,6 +11,16 @@ from .audit import (
     run_z2_check,
     save_chiral_diagnostic_png,
     to_prob_and_u8,
+)
+from .audit_pred import (
+    AUDIT_PRED_VERSION,
+    audit_air_crack_fp,
+    audit_cross_ply_bleed,
+    audit_tile_seams_and_histogram,
+    audit_z2_and_symmetry,
+    load_volume_3d,
+    run_audit_pred,
+    save_audit_pred_plate_png,
 )
 from .bench import (
     DEFAULT_BENCH_MODELS,
@@ -42,6 +52,7 @@ from .verify import (
 )
 
 __all__ = [
+    "AUDIT_PRED_VERSION",
     "DEFAULT_BENCH_MODELS",
     "DEFAULT_BENCH_URL",
     "DEFAULT_HF_REPO",
@@ -50,15 +61,21 @@ __all__ = [
     "ONNX_HUB_PRESETS",
     "__version__",
     "apply_antiflood_q75",
+    "audit_air_crack_fp",
+    "audit_cross_ply_bleed",
     "audit_reserved_scroll_firewall",
+    "audit_tile_seams_and_histogram",
+    "audit_z2_and_symmetry",
     "compute_chiral_lift",
     "compute_offsheet_localization",
     "fetch_onesheet_bench",
     "format_bench_summary_markdown",
     "load_array",
+    "load_volume_3d",
     "normalize_stack_zscore",
     "quantize_onnx_int8_dynconv",
     "resolve_onnx_model",
+    "run_audit_pred",
     "run_blank_fp_check",
     "run_chiral_check",
     "run_gt_audit",
@@ -66,6 +83,7 @@ __all__ = [
     "run_precision_benchmark",
     "run_verify",
     "run_z2_check",
+    "save_audit_pred_plate_png",
     "save_chiral_diagnostic_png",
     "save_gt_audit_strip_png",
     "save_verify_card_png",

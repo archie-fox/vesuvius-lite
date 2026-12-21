@@ -23,7 +23,7 @@ LUT_STOPS = np.array(
 
 
 def load_array(path: str | Path, key: str | None = None) -> np.ndarray:
-    """Load a 2D/3D array from .npy, .npz, or image (.png/.tif/.jpg)."""
+    """Load a 2D/3D array from .npy, .npz, multi-page .tif, or image (.png/.jpg)."""
     p = Path(path)
     suf = p.suffix.lower()
     if suf == ".npy":
@@ -31,6 +31,20 @@ def load_array(path: str | Path, key: str | None = None) -> np.ndarray:
     if suf == ".npz":
         with np.load(p) as data:
             return data[key if key is not None else data.files[0]]
+    if suf in (".tif", ".tiff"):
+        try:
+            import tifffile
+
+            return np.asarray(tifffile.imread(str(p)))
+        except ImportError:
+            from PIL import ImageSequence
+
+            with Image.open(p) as img:
+                frames = [
+                    np.asarray(f.convert("L") if f.mode not in ("L", "I;16", "F") else f)
+                    for f in ImageSequence.Iterator(img)
+                ]
+            return np.stack(frames, axis=0) if len(frames) > 1 else frames[0]
     with Image.open(p) as img:
         return np.asarray(img.convert("L") if img.mode not in ("L", "I;16", "F") else img)
 
@@ -72,8 +86,10 @@ def save_chiral_diagnostic_png(
     summary: dict[str, Any],
 ) -> None:
     """Render a 4-panel diagnostic PNG (fwd, rev, clean chiral, symmetric artifact)."""
-    proj = lambda a: a.max(axis=0) if a.ndim == 3 else a
-    f2, r2, c2 = proj(fwd), proj(rev), proj(chiral)
+    def _proj(a: np.ndarray) -> np.ndarray:
+        return a.max(axis=0) if a.ndim == 3 else a
+
+    f2, r2, c2 = _proj(fwd), _proj(rev), _proj(chiral)
     panels = [
         ("1. Forward (fwd)", _colorize(f2)),
         ("2. Reversed (rev)", _colorize(r2)),
