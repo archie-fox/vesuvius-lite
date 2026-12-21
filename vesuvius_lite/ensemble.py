@@ -14,9 +14,10 @@ import json
 import resource
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -258,6 +259,7 @@ def run_onnx_ensemble(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    spatial_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Run a multi-model INT8 ONNX ensemble on CPU and save maps, mosaic, and JSON record."""
     if not model_specs:
@@ -299,6 +301,8 @@ def run_onnx_ensemble(
             antiflood_threshold=antiflood_threshold,
             return_logits=True,
         )
+        if spatial_mask is not None:
+            prob_f = np.where(spatial_mask, prob_f, 0.0).astype(np.float32)
         fwd_logits_list.append(logit_f)
         fwd_probs_list.append(prob_f)
 
@@ -327,6 +331,8 @@ def run_onnx_ensemble(
                 antiflood_threshold=antiflood_threshold,
                 return_logits=True,
             )
+            if spatial_mask is not None:
+                prob_r = np.where(spatial_mask, prob_r, 0.0).astype(np.float32)
             rev_logits_list.append(logit_r)
             rev_probs_list.append(prob_r)
             per_model_rev = out_root / f"{m_name}_rev_prob.png"
@@ -356,6 +362,10 @@ def run_onnx_ensemble(
             if auto_polarity
             else None
         )
+    if spatial_mask is not None:
+        ens_fwd_prob = np.where(spatial_mask, ens_fwd_prob, 0.0).astype(np.float32)
+        if ens_rev_prob is not None:
+            ens_rev_prob = np.where(spatial_mask, ens_rev_prob, 0.0).astype(np.float32)
 
     polarity_info: dict[str, Any] | None = None
     recommended_prob = ens_fwd_prob

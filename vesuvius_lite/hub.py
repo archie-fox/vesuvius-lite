@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import __version__
+
 DEFAULT_HF_REPO = "archie-fox/vesuvius-lite-onnx"
 
 ONNX_HUB_PRESETS: dict[str, dict[str, Any]] = {
@@ -91,7 +93,7 @@ def sha256_file(path: str | Path) -> str:
 
 def _download_atomic(url: str, dest: Path, *, timeout: float = 120.0) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "vesuvius-lite/0.4.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"vesuvius-lite/{__version__}"})
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".part", dir=str(dest.parent))
     tmp_path = Path(tmp_name)
     total = 0

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .audit import (
     load_array,
@@ -11,6 +11,13 @@ from .audit import (
     run_z2_check,
     save_chiral_diagnostic_png,
     to_prob_and_u8,
+)
+from .bench import (
+    DEFAULT_BENCH_MODELS,
+    DEFAULT_BENCH_URL,
+    fetch_onesheet_bench,
+    format_bench_summary_markdown,
+    run_precision_benchmark,
 )
 from .gt_audit import (
     GP2027_RESERVED_SCROLLS,
@@ -35,15 +42,19 @@ from .verify import (
 )
 
 __all__ = [
-    "__version__",
+    "DEFAULT_BENCH_MODELS",
+    "DEFAULT_BENCH_URL",
     "DEFAULT_HF_REPO",
     "DEFAULT_VERIFY_MODELS",
     "GP2027_RESERVED_SCROLLS",
     "ONNX_HUB_PRESETS",
+    "__version__",
     "apply_antiflood_q75",
     "audit_reserved_scroll_firewall",
     "compute_chiral_lift",
     "compute_offsheet_localization",
+    "fetch_onesheet_bench",
+    "format_bench_summary_markdown",
     "load_array",
     "normalize_stack_zscore",
     "quantize_onnx_int8_dynconv",
@@ -52,6 +63,7 @@ __all__ = [
     "run_chiral_check",
     "run_gt_audit",
     "run_gt_disagreement_triage",
+    "run_precision_benchmark",
     "run_verify",
     "run_z2_check",
     "save_chiral_diagnostic_png",

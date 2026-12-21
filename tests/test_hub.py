@@ -60,7 +60,7 @@ def test_cli_run_local_dir_and_http_hub_cache(tiny_model, tmp_path: Path, capsys
 
     # 2. Download via pure urllib from local mock HTTP server, then hit cache
     class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             pass
 
     handler = functools.partial(_QuietHandler, directory=str(staging_dir))
@@ -85,7 +85,7 @@ def test_cli_run_local_dir_and_http_hub_cache(tiny_model, tmp_path: Path, capsys
 
 
 def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
-    """Verify ONNX inference, S3 Zarr streaming, hub, ensemble, verify, and gt_audit never import torch."""
+    """Verify ONNX inference, S3 Zarr streaming, hub, ensemble, bench, verify, and gt_audit never import torch."""
     code = (
         "import sys; "
         "import vesuvius_lite; "
@@ -93,6 +93,7 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "import vesuvius_lite.s3_stream; "
         "import vesuvius_lite.hub; "
         "import vesuvius_lite.ensemble; "
+        "import vesuvius_lite.bench; "
         "import vesuvius_lite.verify; "
         "import vesuvius_lite.gt_audit; "
         "import vesuvius_lite.cli; "
@@ -100,4 +101,4 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.4.0"
+    assert proc.stdout.strip() == "0.5.0"

@@ -1,4 +1,4 @@
-"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, verify, gt-audit, lora, and audit."""
+"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, bench, verify, gt-audit, lora, and audit."""
 
 from __future__ import annotations
 
@@ -46,7 +46,9 @@ def _save_prob_map(prob: np.ndarray, out_path: Path) -> None:
         Image.fromarray(u8, mode="L").save(out_path)
 
 
-def _load_input_stack(args: argparse.Namespace) -> tuple[np.ndarray, dict[str, Any] | None]:
+def _load_input_stack(
+    args: argparse.Namespace,
+) -> tuple[np.ndarray, dict[str, Any] | None, np.ndarray | None]:
     """Load CT stack either from --input or by streaming --tifxyz + --zarr."""
     has_input = bool(getattr(args, "input", None))
     has_stream = bool(getattr(args, "tifxyz", None) or getattr(args, "zarr", None))
@@ -59,7 +61,8 @@ def _load_input_stack(args: argparse.Namespace) -> tuple[np.ndarray, dict[str, A
 
         direction = getattr(args, "direction", "forward")
         extract_dir = "reverse" if direction == "reverse" else "forward"
-        slab, stream_info = extract_tifxyz_slab(
+        mask_jumps = bool(getattr(args, "mask_jumps", True))
+        slab, stream_info, active_mask = extract_tifxyz_slab(
             args.tifxyz,
             args.zarr,
             layers=args.layers,
@@ -67,14 +70,19 @@ def _load_input_stack(args: argparse.Namespace) -> tuple[np.ndarray, dict[str, A
             direction=extract_dir,
             level=args.zarr_level,
             max_cache_mb=args.cache_mb,
+            mask_jumps=mask_jumps,
+            max_jump_vx=getattr(args, "max_jump_vx", None),
+            upsample_to_1vx=bool(getattr(args, "upsample_to_1vx", False)),
+            upsample_interp=str(getattr(args, "upsample_interp", "bilinear")),
+            return_masks=True,
         )
-        return slab, stream_info
+        return slab, stream_info, (active_mask if mask_jumps else None)
     if not has_input:
         raise ValueError("Missing input: provide --input or (--tifxyz and --zarr).")
 
     from .onnx_runner import load_stack_array
 
-    return load_stack_array(args.input, key=args.key), None
+    return load_stack_array(args.input, key=args.key), None, None
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -172,7 +180,7 @@ def _run_single_model_infer(
 ) -> int:
     from .onnx_runner import ONNXInkRunner, predict_stack_2d
 
-    stack, stream_info = _load_input_stack(args)
+    stack, stream_info, active_mask = _load_input_stack(args)
 
     if backend == "onnx":
         runner: Any = ONNXInkRunner(model_path, threads=args.threads)
@@ -191,6 +199,8 @@ def _run_single_model_infer(
         antiflood=args.antiflood,
         antiflood_threshold=args.antiflood_thr,
     )
+    if active_mask is not None:
+        prob = np.where(active_mask, prob, 0.0).astype(np.float32)
     out_p = Path(args.out)
     _save_prob_map(prob, out_p)
 
@@ -226,6 +236,8 @@ def _run_single_model_infer(
             antiflood=args.antiflood,
             antiflood_threshold=args.antiflood_thr,
         )
+        if active_mask is not None:
+            prob_rev = np.where(active_mask, prob_rev, 0.0).astype(np.float32)
         out_rev_p = Path(out_rev)
         _save_prob_map(prob_rev, out_rev_p)
         res["out_rev"] = str(out_rev_p)
@@ -276,7 +288,7 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
     if not model_specs:
         raise ValueError("--models must contain at least one comma-separated model path or preset")
 
-    stack, stream_info = _load_input_stack(args)
+    stack, stream_info, active_mask = _load_input_stack(args)
     res = run_onnx_ensemble(
         model_specs,
         stack,
@@ -295,6 +307,7 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        spatial_mask=active_mask,
     )
     if stream_info is not None:
         res["stream"] = stream_info
@@ -304,6 +317,7 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
 
 def _cmd_lora(args: argparse.Namespace) -> int:
     import torch
+
     from .lora import (
         adapt_lora,
         estimate_gpu_vram_gb,
@@ -407,6 +421,39 @@ def _parse_int_tuple(raw: str | None, expected_len: int, flag_name: str) -> tupl
     return tuple(int(p) for p in parts)
 
 
+def _cmd_bench(args: argparse.Namespace) -> int:
+    from .bench import format_bench_summary_markdown, run_precision_benchmark
+
+    model_specs = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not model_specs:
+        raise ValueError("--models must contain at least one comma-separated model preset or path")
+
+    res = run_precision_benchmark(
+        model_specs=model_specs,
+        bench_dir=args.bench_dir,
+        fetch_bench=args.fetch_bench,
+        bench_url=args.bench_url,
+        fp32_dir=args.fp32_dir,
+        out_dir=args.out_dir,
+        threads=args.threads,
+        warmup=args.warmup,
+        timing_runs=args.timing_runs,
+        verify_sha256=not args.skip_sha256,
+        hf_repo=args.hf_repo,
+        cache_dir=args.cache_dir,
+        local_dir=args.local_dir,
+        base_url=args.base_url,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(format_bench_summary_markdown(res))
+        if res.get("outputs"):
+            for k, v in res["outputs"].items():
+                print(f"  {k}: {v}")
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     from .verify import run_verify
 
@@ -424,6 +471,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         zarr_store=args.zarr,
         zarr_level=args.zarr_level,
         cache_mb=args.cache_mb,
+        mask_jumps=args.mask_jumps,
+        max_jump_vx=args.max_jump_vx,
+        upsample_to_1vx=args.upsample_to_1vx,
+        upsample_interp=args.upsample_interp,
         crop_zyx=crop_zyx,
         patch_size=patch_hw,
         prob_map_path=args.prob_map,
@@ -547,6 +598,29 @@ def _add_input_and_stream_args(parser: argparse.ArgumentParser, *, include_direc
         )
     parser.add_argument("--zarr-level", default="0", help="OME-Zarr multiscale resolution level (default: 0).")
     parser.add_argument("--cache-mb", type=float, default=512.0, help="Bounded LRU chunk cache cap in MB (default: 512).")
+    parser.add_argument(
+        "--mask-jumps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Mask (0,0,0)/<=0 invalid nodes and wrap-jump cliffs (|grad| > 2*step) during .tifxyz streaming (default: enabled).",
+    )
+    parser.add_argument(
+        "--max-jump-vx",
+        type=float,
+        default=None,
+        help="Optional explicit 3D jump threshold in voxels for .tifxyz jump masking (default: auto 2.0 * median_step).",
+    )
+    parser.add_argument(
+        "--upsample-to-1vx",
+        action="store_true",
+        help="Upsample coarse .tifxyz sheets (meta.json scale < 1) to native 1-voxel resolution before sampling.",
+    )
+    parser.add_argument(
+        "--upsample-interp",
+        choices=("bilinear", "bicubic"),
+        default="bilinear",
+        help="Interpolation mode for --upsample-to-1vx (default: bilinear).",
+    )
     parser.add_argument("--key", default=None, help="Array key when reading .npz files.")
 
 
@@ -715,6 +789,52 @@ def build_parser() -> argparse.ArgumentParser:
     _add_antiflood_args(pens)
     _add_hub_args(pens)
 
+    # bench (1-command zero-PyTorch precision benchmark on onesheet-bench-pairs)
+    from .bench import DEFAULT_BENCH_MODELS, DEFAULT_BENCH_URL
+
+    pb = sub.add_parser(
+        "bench",
+        help="Reproduce the 40-pair onesheet-bench-pairs FP32-vs-INT8 precision benchmark on CPU (zero PyTorch).",
+    )
+    pb.add_argument(
+        "--models",
+        default=",".join(DEFAULT_BENCH_MODELS),
+        help=(
+            "Comma-separated presets, local .onnx paths, or preset=path.onnx mappings "
+            f"(default: {','.join(DEFAULT_BENCH_MODELS)})."
+        ),
+    )
+    pb.add_argument(
+        "--bench-dir",
+        default=None,
+        help="Path to onesheet-bench-pairs directory (default: ~/.cache/vesuvius-lite/onesheet-bench-pairs).",
+    )
+    pb.add_argument(
+        "--fetch-bench",
+        action="store_true",
+        help="Automatically download and extract onesheet-bench-pairs v0.9.0 if missing.",
+    )
+    pb.add_argument(
+        "--bench-url",
+        default=DEFAULT_BENCH_URL,
+        help="Optional custom URL for onesheet-bench-pairs.zip.",
+    )
+    pb.add_argument(
+        "--fp32-dir",
+        default=None,
+        help="Optional directory with <model>_fp32 reference prediction folders.",
+    )
+    pb.add_argument(
+        "--out-dir",
+        default=None,
+        help="Optional output directory for bench_report.json and bench_summary.md.",
+    )
+    pb.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
+    pb.add_argument("--warmup", type=int, default=1, help="Warmup forward passes before latency timing (default: 1).")
+    pb.add_argument("--timing-runs", type=int, default=3, help="Timed forward passes for median ms/tile (default: 3).")
+    pb.add_argument("--skip-sha256", action="store_true", help="Skip SHA-256 verification of benchmark chips.")
+    _add_hub_args(pb)
+
     # verify (one-command First Letters $50K candidate verification card)
     pv = sub.add_parser(
         "verify",
@@ -857,6 +977,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_run(args)
     if args.command == "ensemble":
         return _cmd_ensemble(args)
+    if args.command == "bench":
+        return _cmd_bench(args)
     if args.command == "verify":
         return _cmd_verify(args)
     if args.command == "gt-audit":

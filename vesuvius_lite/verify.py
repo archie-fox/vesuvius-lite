@@ -22,13 +22,14 @@ from typing import Any, Sequence
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import __version__
 from .audit import EPS, _colorize, load_array, to_prob_and_u8
 from .ensemble import _peak_rss_mb, _render_ct_slice_rgb, _save_map_file, compute_stroke_sharpness
 from .hub import DEFAULT_HF_REPO, resolve_onnx_model, sha256_file
 from .onnx_runner import ONNXInkRunner, fit_stack_depth, load_stack_array, predict_stack_2d, sigmoid
 
 DEFAULT_VERIFY_MODELS: tuple[str, ...] = ("argus-v3", "reader-v3", "reader-v4")
-VERIFY_VERSION = "0.4.0"
+VERIFY_VERSION = __version__
 
 
 def _load_font(size: int = 13) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
@@ -168,19 +169,27 @@ def extract_zarr_zyx_patch(
     return slab, info
 
 
-def _candidate_mask(prob_2d: np.ndarray, active_threshold: float = 0.25) -> np.ndarray:
+def _candidate_mask(
+    prob_2d: np.ndarray,
+    active_threshold: float = 0.25,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
     """Build spatial mask of top candidate strokes for stroke-locked lift/bleed metrics."""
     p = np.asarray(prob_2d, dtype=np.float32)
-    p95 = float(np.percentile(p, 95.0))
+    vm = np.ones_like(p, dtype=bool) if valid_mask is None else np.asarray(valid_mask, dtype=bool)
+    vals = p[vm]
+    if vals.size == 0:
+        return np.ones_like(p, dtype=bool)
+    p95 = float(np.percentile(vals, 95.0))
     thr = max(float(active_threshold), p95)
-    mask = p >= thr
+    mask = vm & (p >= thr)
     if int(np.sum(mask)) >= 16:
         return mask
-    p98 = float(np.percentile(p, 98.0))
-    mask = p >= max(p98, EPS)
+    p98 = float(np.percentile(vals, 98.0))
+    mask = vm & (p >= max(p98, EPS))
     if np.any(mask):
         return mask
-    return np.ones_like(p, dtype=bool)
+    return vm
 
 
 def compute_chiral_lift(
@@ -189,6 +198,7 @@ def compute_chiral_lift(
     *,
     polarity: str = "auto",
     active_threshold: float = 0.25,
+    valid_mask: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], np.ndarray, np.ndarray, np.ndarray]:
     """Compute exact chiral lift (p99, p995, mean, and active-candidate ratios).
 
@@ -202,9 +212,14 @@ def compute_chiral_lift(
     if f.shape != r.shape:
         raise ValueError(f"Shape mismatch between normal {f.shape} and control {r.shape}")
 
-    p99_f, p99_r = float(np.percentile(f, 99.0)), float(np.percentile(r, 99.0))
-    p995_f, p995_r = float(np.percentile(f, 99.5)), float(np.percentile(r, 99.5))
-    mean_f, mean_r = float(np.mean(f)), float(np.mean(r))
+    vm = np.ones_like(f, dtype=bool) if valid_mask is None else np.asarray(valid_mask, dtype=bool)
+    if not np.any(vm):
+        vm = np.ones_like(f, dtype=bool)
+
+    f_vals, r_vals = f[vm], r[vm]
+    p99_f, p99_r = float(np.percentile(f_vals, 99.0)), float(np.percentile(r_vals, 99.0))
+    p995_f, p995_r = float(np.percentile(f_vals, 99.5)), float(np.percentile(r_vals, 99.5))
+    mean_f, mean_r = float(np.mean(f_vals)), float(np.mean(r_vals))
     sharp_f, sharp_r = compute_stroke_sharpness(f), compute_stroke_sharpness(r)
 
     if polarity == "forward":
@@ -220,14 +235,18 @@ def compute_chiral_lift(
     control = r if reading_side == "forward" else f
     chiral = np.maximum(0.0, reading - control)
 
-    p99_read = float(np.percentile(reading, 99.0))
-    p99_ctrl = float(np.percentile(control, 99.0))
-    p995_read = float(np.percentile(reading, 99.5))
-    p995_ctrl = float(np.percentile(control, 99.5))
-    mean_read = float(np.mean(reading))
-    mean_ctrl = float(np.mean(control))
+    read_vals = reading[vm]
+    ctrl_vals = control[vm]
+    chiral_vals = chiral[vm]
 
-    cmask = _candidate_mask(reading, active_threshold=active_threshold)
+    p99_read = float(np.percentile(read_vals, 99.0))
+    p99_ctrl = float(np.percentile(ctrl_vals, 99.0))
+    p995_read = float(np.percentile(read_vals, 99.5))
+    p995_ctrl = float(np.percentile(ctrl_vals, 99.5))
+    mean_read = float(np.mean(read_vals))
+    mean_ctrl = float(np.mean(ctrl_vals))
+
+    cmask = _candidate_mask(reading, active_threshold=active_threshold, valid_mask=vm)
     act_read = float(np.mean(reading[cmask]))
     act_ctrl = float(np.mean(control[cmask]))
 
@@ -249,10 +268,10 @@ def compute_chiral_lift(
         "chiral_lift_p995": round(float(p995_read / max(p995_ctrl, 1e-4)), 4),
         "chiral_lift_mean": round(float(mean_read / max(mean_ctrl, 1e-4)), 4),
         "chiral_lift_active": round(float(act_read / max(act_ctrl, 1e-4)), 4),
-        "chiral_p99": round(float(np.percentile(chiral, 99.0)), 5),
-        "chiral_p995": round(float(np.percentile(chiral, 99.5)), 5),
-        "chiral_mean": round(float(np.mean(chiral)), 5),
-        "symmetric_mean": round(float(np.mean(np.minimum(reading, control))), 5),
+        "chiral_p99": round(float(np.percentile(chiral_vals, 99.0)), 5),
+        "chiral_p995": round(float(np.percentile(chiral_vals, 99.5)), 5),
+        "chiral_mean": round(float(np.mean(chiral_vals)), 5),
+        "symmetric_mean": round(float(np.mean(np.minimum(read_vals, ctrl_vals))), 5),
         "sharpness_reading": round(sharp_f if reading_side == "forward" else sharp_r, 5),
         "sharpness_control": round(sharp_r if reading_side == "forward" else sharp_f, 5),
     }
@@ -267,6 +286,7 @@ def compute_offsheet_localization(
     offset_vx: int = 8,
     active_threshold: float = 0.25,
     exact_unpadded: bool = True,
+    valid_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compare on-sheet (0 vx) candidate ink against (-offset, +offset) off-sheet layers."""
     on = np.clip(np.asarray(on_sheet_prob, dtype=np.float32), 0.0, 1.0)
@@ -275,16 +295,20 @@ def compute_offsheet_localization(
     if not (on.shape == mn.shape == pl.shape):
         raise ValueError(f"Off-sheet shape mismatch: on={on.shape}, minus={mn.shape}, plus={pl.shape}")
 
-    cmask = _candidate_mask(on, active_threshold=active_threshold)
+    vm = np.ones_like(on, dtype=bool) if valid_mask is None else np.asarray(valid_mask, dtype=bool)
+    if not np.any(vm):
+        vm = np.ones_like(on, dtype=bool)
+
+    cmask = _candidate_mask(on, active_threshold=active_threshold, valid_mask=vm)
     act_on = float(np.mean(on[cmask]))
     act_minus = float(np.mean(mn[cmask]))
     act_plus = float(np.mean(pl[cmask]))
     act_off_max = max(act_minus, act_plus)
     act_off_mean = 0.5 * (act_minus + act_plus)
 
-    p99_on = float(np.percentile(on, 99.0))
-    p99_minus = float(np.percentile(mn, 99.0))
-    p99_plus = float(np.percentile(pl, 99.0))
+    p99_on = float(np.percentile(on[vm], 99.0))
+    p99_minus = float(np.percentile(mn[vm], 99.0))
+    p99_plus = float(np.percentile(pl[vm], 99.0))
     p99_off_max = max(p99_minus, p99_plus)
 
     loc_ratio_active = float(act_on / max(act_off_max, 1e-4))
@@ -747,6 +771,10 @@ def run_verify(
     zarr_store: str | Path | None = None,
     zarr_level: str = "0",
     cache_mb: float = 512.0,
+    mask_jumps: bool = True,
+    max_jump_vx: float | None = None,
+    upsample_to_1vx: bool = False,
+    upsample_interp: str = "bilinear",
     crop_zyx: tuple[int, int, int] | None = None,
     patch_size: tuple[int, int] = (256, 256),
     prob_map_path: str | Path | None = None,
@@ -859,11 +887,12 @@ def run_verify(
 
         needed_depth = resolved_depth + (0 if skip_offsheet else 2 * off_vx)
 
+        active_surface_mask: np.ndarray | None = None
         if stack_dhw is None:
             if tifxyz_dir is not None and zarr_store is not None:
                 from .s3_stream import extract_tifxyz_slab
 
-                stack_dhw, stream_info = extract_tifxyz_slab(
+                stack_dhw, stream_info, active_surface_mask = extract_tifxyz_slab(
                     tifxyz_dir,
                     zarr_store,
                     layers=needed_depth,
@@ -871,6 +900,11 @@ def run_verify(
                     direction="forward",
                     level=zarr_level,
                     max_cache_mb=cache_mb,
+                    mask_jumps=mask_jumps,
+                    max_jump_vx=max_jump_vx,
+                    upsample_to_1vx=upsample_to_1vx,
+                    upsample_interp=upsample_interp,
+                    return_masks=True,
                 )
                 if label is None:
                     label = Path(tifxyz_dir).name
@@ -944,9 +978,15 @@ def run_verify(
             base_url=base_url,
         )
 
+        if active_surface_mask is not None and mask_jumps:
+            for k in list(probs):
+                probs[k] = np.where(active_surface_mask, probs[k], 0.0).astype(np.float32)
+
         fwd_prob = probs["fwd"]
         if "rot180" in probs:
             rot180_unrot = np.rot90(probs["rot180"], 2).copy()
+            if active_surface_mask is not None and mask_jumps:
+                rot180_unrot = np.where(active_surface_mask, rot180_unrot, 0.0).astype(np.float32)
             r_corr = (
                 float(np.corrcoef(fwd_prob.ravel(), rot180_unrot.ravel())[0, 1])
                 if np.std(fwd_prob) > EPS and np.std(rot180_unrot) > EPS
@@ -966,8 +1006,9 @@ def run_verify(
         else:
             ctrl_raw = probs["rev"]
 
+        metric_mask = active_surface_mask if (active_surface_mask is not None and mask_jumps) else None
         chiral_metrics, reading_prob, control_prob, chiral_prob = compute_chiral_lift(
-            fwd_prob, ctrl_raw, polarity=polarity
+            fwd_prob, ctrl_raw, polarity=polarity, valid_mask=metric_mask
         )
 
         # If reading side is reverse, run off-sheet slabs in reverse depth order too for parity!
@@ -993,6 +1034,9 @@ def run_verify(
                 )
                 minus_prob = rev_off_probs["minus_r"]
                 plus_prob = rev_off_probs["plus_r"]
+                if metric_mask is not None:
+                    minus_prob = np.where(metric_mask, minus_prob, 0.0).astype(np.float32)
+                    plus_prob = np.where(metric_mask, plus_prob, 0.0).astype(np.float32)
             else:
                 minus_prob = probs["minus"]
                 plus_prob = probs["plus"]
@@ -1003,6 +1047,7 @@ def run_verify(
                 plus_prob,
                 offset_vx=off_vx,
                 exact_unpadded=exact_off,
+                valid_mask=metric_mask,
             )
 
         tile_safety = compute_tile_seam_score(reading_prob, tile_size=tile_size, stride=stride)
