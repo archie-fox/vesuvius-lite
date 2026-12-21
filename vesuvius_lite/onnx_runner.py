@@ -1,4 +1,4 @@
-"""ONNX export, Static INT8 QDQ quantization, and tiled streaming CPU/MPS inference.
+"""ONNX export, zero-calibration DynConv INT8 / Static INT8 QDQ quantization, and tiled CPU/MPS inference.
 
 Note on PyTorch CPU bfloat16:
   Never enable torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16) on
@@ -313,14 +313,187 @@ def quantize_onnx_int8_qdq(
     return {
         "fp32_path": str(fp32_p),
         "int8_path": str(int8_p),
+        "quant_method": "static_qdq",
         "excluded_nodes": len(nodes_to_exclude),
         "calibration_tiles": len(calibration_tiles),
         **scope_meta,
     }
 
 
+def quantize_onnx_int8_dynconv(
+    fp32_onnx_path: str | Path,
+    out_int8_path: str | Path,
+    *,
+    exclude_stem_and_head: bool = True,
+    quant_scope: str = "auto",
+    decoder_weight_threshold: float = DEFAULT_DECODER_WEIGHT_MAX_THRESHOLD,
+    avx2_safe: bool = False,
+) -> dict[str, Any]:
+    """Quantize 2D Conv nodes to DynamicQuantizeLinear + per-channel ConvInteger -> FP32.
+
+    Eliminates static calibration clipping before InstanceNorm2d (zero calibration
+    dataset required) while keeping 3D depth-fusion stem, ConvTranspose2d, final
+    1x1 ink head, and high-range decoders (e.g. Reader V4 under quant_scope='auto')
+    in FP32.
+
+    When avx2_safe=True, weights are quantized to symmetric 7-bit [-63, 63]
+    (reduce_range), preventing x86 AVX2 VPMADDUBSW 16-bit saturation on pre-VNNI CPUs.
+    """
+    import onnx
+    from onnx import helper, numpy_helper
+
+    fp32_p = Path(fp32_onnx_path)
+    int8_p = Path(out_int8_path)
+    int8_p.parent.mkdir(parents=True, exist_ok=True)
+
+    onnx_model = onnx.load(str(fp32_p))
+    nodes_to_exclude, scope_meta = select_nodes_to_exclude(
+        onnx_model,
+        quant_scope=quant_scope,
+        exclude_stem_and_head=exclude_stem_and_head,
+        decoder_weight_threshold=decoder_weight_threshold,
+    )
+    excluded_set = set(nodes_to_exclude)
+
+    inits = {t.name: t for t in onnx_model.graph.initializer}
+    new_inits: list[Any] = []
+    new_nodes: list[Any] = []
+    replaced_inits: set[str] = set()
+    dql_cache: dict[str, tuple[str, str, str]] = {}
+    qmax = 63.0 if avx2_safe else 127.0
+    n_quant_convs = 0
+
+    for node in onnx_model.graph.node:
+        w_init = inits.get(node.input[1]) if len(node.input) >= 2 else None
+        if (
+            node.op_type == "Conv"
+            and node.name not in excluded_set
+            and w_init is not None
+            and len(w_init.dims) == 4
+        ):
+            n_quant_convs += 1
+            x_name = node.input[0]
+            w_name = node.input[1]
+            b_name = node.input[2] if len(node.input) >= 3 and node.input[2] in inits else None
+            y_name = node.output[0]
+
+            if x_name not in dql_cache:
+                xq, xs, xz = f"{x_name}_dq_u8", f"{x_name}_dq_sc", f"{x_name}_dq_zp"
+                new_nodes.append(
+                    helper.make_node(
+                        "DynamicQuantizeLinear",
+                        inputs=[x_name],
+                        outputs=[xq, xs, xz],
+                        name=f"{node.name}_dql",
+                    )
+                )
+                dql_cache[x_name] = (xq, xs, xz)
+            xq, xs, xz = dql_cache[x_name]
+
+            w_arr = numpy_helper.to_array(w_init).astype(np.float32)
+            c_out = w_arr.shape[0]
+            flat = w_arr.reshape(c_out, -1)
+            max_abs = np.max(np.abs(flat), axis=1)
+            w_scales = np.maximum(max_abs / qmax, 1e-8).astype(np.float32)
+            q_w = (
+                np.clip(np.rint(flat / w_scales[:, None]), -int(qmax), int(qmax))
+                .astype(np.int8)
+                .reshape(w_arr.shape)
+            )
+
+            qw_name, ws_name, wzp_name = f"{w_name}_i8", f"{w_name}_sc", f"{w_name}_zp"
+            if w_name not in replaced_inits:
+                new_inits.append(numpy_helper.from_array(q_w, name=qw_name))
+                new_inits.append(
+                    numpy_helper.from_array(w_scales.reshape(1, c_out, 1, 1), name=ws_name)
+                )
+                new_inits.append(numpy_helper.from_array(np.int8(0), name=wzp_name))
+                replaced_inits.add(w_name)
+
+            attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+            conv_i32, conv_f32, mul_sc = f"{y_name}_i32", f"{y_name}_f32", f"{y_name}_sc"
+            scaled_y = f"{y_name}_scaled" if b_name else y_name
+
+            new_nodes.append(
+                helper.make_node(
+                    "ConvInteger",
+                    inputs=[xq, qw_name, xz, wzp_name],
+                    outputs=[conv_i32],
+                    name=f"{node.name}_ci",
+                    **attrs,
+                )
+            )
+            new_nodes.append(
+                helper.make_node(
+                    "Cast",
+                    inputs=[conv_i32],
+                    outputs=[conv_f32],
+                    to=onnx.TensorProto.FLOAT,
+                    name=f"{node.name}_cast",
+                )
+            )
+            new_nodes.append(
+                helper.make_node(
+                    "Mul",
+                    inputs=[xs, ws_name],
+                    outputs=[mul_sc],
+                    name=f"{node.name}_mulsc",
+                )
+            )
+            new_nodes.append(
+                helper.make_node(
+                    "Mul",
+                    inputs=[conv_f32, mul_sc],
+                    outputs=[scaled_y],
+                    name=f"{node.name}_deq",
+                )
+            )
+            if b_name is not None:
+                b_arr = numpy_helper.to_array(inits[b_name]).astype(np.float32)
+                b4_name = f"{b_name}_4d"
+                if b_name not in replaced_inits:
+                    new_inits.append(
+                        numpy_helper.from_array(b_arr.reshape(1, -1, 1, 1), name=b4_name)
+                    )
+                    replaced_inits.add(b_name)
+                new_nodes.append(
+                    helper.make_node(
+                        "Add",
+                        inputs=[scaled_y, b4_name],
+                        outputs=[y_name],
+                        name=f"{node.name}_addb",
+                    )
+                )
+        else:
+            new_nodes.append(node)
+
+    still_used = {inp for n in new_nodes for inp in n.input}
+    kept_inits = [
+        t
+        for t in onnx_model.graph.initializer
+        if t.name not in replaced_inits or t.name in still_used
+    ] + new_inits
+    del onnx_model.graph.initializer[:]
+    onnx_model.graph.initializer.extend(kept_inits)
+    del onnx_model.graph.node[:]
+    onnx_model.graph.node.extend(new_nodes)
+    onnx.save(onnx_model, str(int8_p))
+
+    return {
+        "fp32_path": str(fp32_p),
+        "int8_path": str(int8_p),
+        "quant_method": "dynconv",
+        "avx2_safe": bool(avx2_safe),
+        "weight_bits": 7 if avx2_safe else 8,
+        "quantized_convs": n_quant_convs,
+        "excluded_nodes": len(nodes_to_exclude),
+        "calibration_tiles": 0,
+        **scope_meta,
+    }
+
+
 class ONNXInkRunner:
-    """Fast CPU ONNX Runtime runner for FP32 or Static INT8 QDQ models."""
+    """Fast CPU ONNX Runtime runner for FP32, DynConv INT8, or Static INT8 QDQ models."""
 
     def __init__(self, onnx_path: str | Path, threads: int = 4) -> None:
         import onnxruntime as ort

@@ -15,6 +15,7 @@ from vesuvius_lite.onnx_runner import (
     export_onnx_fp32,
     inspect_decoder_weight_max,
     load_stack_array,
+    quantize_onnx_int8_dynconv,
     quantize_onnx_int8_qdq,
     select_nodes_to_exclude,
     tiled_predict_2d,
@@ -182,3 +183,104 @@ def test_auto_decoder_fp32_guard_triggers_on_high_range_decoder(
     # Invalid scope raises ValueError
     with pytest.raises(ValueError, match="Unsupported quant_scope"):
         quantize_onnx_int8_qdq(fp32_ext, tmp_path / "bad.onnx", calib, quant_scope="invalid")
+
+
+def test_onnx_dynconv_int8_zero_calib_fp32_instancenorm_and_avx2_safe(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path
+) -> None:
+    import onnx
+    from onnx import numpy_helper
+
+    fp32_path = export_onnx_fp32(
+        tiny_model, tmp_path / "tiny_fp32.onnx", input_depth=5, tile_size=32
+    )
+    rng = np.random.default_rng(77)
+    x = rng.standard_normal((1, 1, 5, 32, 32)).astype(np.float32)
+
+    # 1. Default 8-bit DynConv: zero calibration, exact FP32 into InstanceNorm2d
+    dyn8_path = tmp_path / "tiny_dyn8.onnx"
+    q8 = quantize_onnx_int8_dynconv(fp32_path, dyn8_path, quant_scope="all", avx2_safe=False)
+    assert dyn8_path.is_file()
+    assert q8["quant_method"] == "dynconv"
+    assert q8["avx2_safe"] is False
+    assert q8["weight_bits"] == 8
+    assert q8["calibration_tiles"] == 0
+    assert q8["quantized_convs"] > 0
+
+    m8 = onnx.load(str(dyn8_path))
+    op_types = {n.op_type for n in m8.graph.node}
+    assert "DynamicQuantizeLinear" in op_types
+    assert "ConvInteger" in op_types
+    assert "QuantizeLinear" not in op_types
+    assert "DequantizeLinear" not in op_types
+
+    # Producer of every InstanceNormalization input must stay FP32 (never QDQ)
+    prod = {out: n for n in m8.graph.node for out in n.output}
+    in_nodes = [n for n in m8.graph.node if n.op_type == "InstanceNormalization"]
+    assert len(in_nodes) > 0
+    for inn in in_nodes:
+        pnode = prod.get(inn.input[0])
+        assert pnode is not None and pnode.op_type not in ("QuantizeLinear", "DequantizeLinear")
+
+    # 3D stem, ConvTranspose, and final /ink/ head stay FP32
+    ink_convs = [n for n in m8.graph.node if "/ink/" in n.name and n.op_type == "Conv"]
+    assert len(ink_convs) == 1
+    assert list(ink_convs[0].output) == ["ink_logits"]
+    assert any(n.op_type == "ConvTranspose" for n in m8.graph.node)
+
+    # Numerically finite and well-correlated with FP32
+    ref_logits = ONNXInkRunner(fp32_path, threads=2).predict_logits(x)
+    dyn8_logits = ONNXInkRunner(dyn8_path, threads=2).predict_logits(x)
+    assert dyn8_logits.shape == ref_logits.shape
+    assert np.all(np.isfinite(dyn8_logits))
+    corr = float(np.corrcoef(ref_logits.ravel(), dyn8_logits.ravel())[0, 1])
+    assert corr > 0.95
+
+    # 2. AVX2-safe 7-bit weights strictly bounded in [-63, 63]
+    dyn7_path = tmp_path / "tiny_dyn7.onnx"
+    q7 = quantize_onnx_int8_dynconv(fp32_path, dyn7_path, quant_scope="all", avx2_safe=True)
+    assert q7["avx2_safe"] is True
+    assert q7["weight_bits"] == 7
+    m7 = onnx.load(str(dyn7_path))
+    i8_weights = [
+        numpy_helper.to_array(t)
+        for t in m7.graph.initializer
+        if t.name.endswith("_i8")
+    ]
+    assert len(i8_weights) == q7["quantized_convs"]
+    assert max(int(np.max(np.abs(w))) for w in i8_weights) <= 63
+    dyn7_logits = ONNXInkRunner(dyn7_path, threads=2).predict_logits(x)
+    assert np.all(np.isfinite(dyn7_logits))
+
+
+def test_dynconv_auto_decoder_fp32_guard(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path
+) -> None:
+    import copy
+    import onnx
+
+    benign = copy.deepcopy(tiny_model)
+    with torch.no_grad():
+        for name, p in benign.named_parameters():
+            if "shared_decoder" in name and p.ndim == 4:
+                p.clamp_(-0.05, 0.05)
+    fp32_benign = export_onnx_fp32(benign, tmp_path / "b_fp32.onnx", input_depth=5, tile_size=32)
+    q_b = quantize_onnx_int8_dynconv(fp32_benign, tmp_path / "b_dyn.onnx", quant_scope="auto")
+    assert q_b["quant_scope_resolved"] == "all"
+    assert q_b["auto_decoder_fp32_triggered"] is False
+
+    extreme = copy.deepcopy(tiny_model)
+    with torch.no_grad():
+        extreme.network.shared_decoder.stages[0].convs[0].conv.weight.fill_(1.25)
+    fp32_ext = export_onnx_fp32(extreme, tmp_path / "e_fp32.onnx", input_depth=5, tile_size=32)
+    out_ext = tmp_path / "e_dyn.onnx"
+    q_e = quantize_onnx_int8_dynconv(fp32_ext, out_ext, quant_scope="auto")
+    assert q_e["quant_scope_resolved"] == "encoder"
+    assert q_e["auto_decoder_fp32_triggered"] is True
+    assert q_e["quantized_convs"] < q_b["quantized_convs"]
+
+    qm = onnx.load(str(out_ext))
+    dec_ci = [n.name for n in qm.graph.node if n.op_type == "ConvInteger" and "shared_decoder" in n.name]
+    enc_ci = [n.name for n in qm.graph.node if n.op_type == "ConvInteger" and "shared_encoder" in n.name]
+    assert dec_ci == []
+    assert len(enc_ci) > 0

@@ -85,7 +85,7 @@ def test_cli_infer_onnx_with_reversed_chiral_output(
     assert np.load(out_rev).shape == (40, 40)
 
 
-def test_cli_export_parser_accepts_quant_scope() -> None:
+def test_cli_export_parser_accepts_quant_scope_and_dynconv_flags() -> None:
     from vesuvius_lite.cli import build_parser
 
     parser = build_parser()
@@ -98,13 +98,75 @@ def test_cli_export_parser_accepts_quant_scope() -> None:
             "m.onnx",
             "--out-int8",
             "m_int8.onnx",
-            "--synthetic-calib",
+            "--avx2-safe",
             "--quant-scope",
             "encoder",
         ]
     )
     assert args.quant_scope == "encoder"
+    assert args.quant_method == "dynconv"
+    assert args.avx2_safe is True
+
+    args_qdq = parser.parse_args(
+        [
+            "export",
+            "--checkpoint",
+            "m.pth",
+            "--out-fp32",
+            "m.onnx",
+            "--out-int8",
+            "m_qdq.onnx",
+            "--quant-method",
+            "static-qdq",
+            "--synthetic-calib",
+        ]
+    )
+    assert args_qdq.quant_method == "static-qdq"
+    assert args_qdq.synthetic_calib is True
+
     args_default = parser.parse_args(
         ["export", "--checkpoint", "m.pth", "--out-fp32", "m.onnx"]
     )
     assert args_default.quant_scope == "auto"
+    assert args_default.quant_method == "dynconv"
+    assert args_default.avx2_safe is False
+
+
+def test_cli_export_dynconv_zero_calib_end_to_end(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import torch
+
+    ckpt_p = tmp_path / "tiny.pth"
+    torch.save({"model": tiny_model.state_dict()}, ckpt_p)
+    fp32_p = tmp_path / "tiny_fp32.onnx"
+    int8_p = tmp_path / "tiny_int8.onnx"
+
+    # Patch load_public_reader to return tiny_model since tiny_model has smaller channels
+    from unittest.mock import patch
+
+    with patch("vesuvius_lite.model.load_public_reader", return_value=tiny_model):
+        rc = main(
+            [
+                "--json",
+                "export",
+                "--checkpoint",
+                str(ckpt_p),
+                "--out-fp32",
+                str(fp32_p),
+                "--out-int8",
+                str(int8_p),
+                "--input-depth",
+                "5",
+                "--tile-size",
+                "32",
+                "--avx2-safe",
+            ]
+        )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["quant_method"] == "dynconv"
+    assert out["avx2_safe"] is True
+    assert out["calibration_tiles"] == 0
+    assert out["quantized_convs"] > 0
+    assert int8_p.is_file()

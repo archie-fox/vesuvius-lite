@@ -83,6 +83,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
         export_onnx_fp32,
         load_stack_array,
         normalize_stack_zscore,
+        quantize_onnx_int8_dynconv,
         quantize_onnx_int8_qdq,
     )
 
@@ -102,35 +103,53 @@ def _cmd_export(args: argparse.Namespace) -> int:
     }
 
     if args.out_int8:
-        calib_tiles: list[np.ndarray] = []
-        if args.calib_dir:
-            files = sorted(glob.glob(str(Path(args.calib_dir) / "*.np*")))[: args.calib_limit]
-            for f in files:
-                st = load_stack_array(f)
-                st = st[:, : args.tile_size, : args.tile_size]
-                if st.shape[1] < args.tile_size or st.shape[2] < args.tile_size:
-                    pad = np.zeros((st.shape[0], args.tile_size, args.tile_size), dtype=st.dtype)
-                    pad[:, : st.shape[1], : st.shape[2]] = st
-                    st = pad
-                calib_tiles.append(normalize_stack_zscore(st)[None, None])
-        elif args.synthetic_calib:
-            rng = np.random.default_rng(0)
-            for _ in range(args.calib_limit):
-                calib_tiles.append(
-                    rng.standard_normal((1, 1, args.input_depth, args.tile_size, args.tile_size)).astype(np.float32)
-                )
+        if args.quant_method == "dynconv":
+            qinfo = quantize_onnx_int8_dynconv(
+                fp32_path,
+                args.out_int8,
+                quant_scope=args.quant_scope,
+                avx2_safe=args.avx2_safe,
+            )
         else:
-            raise ValueError("--out-int8 requires either --calib-dir or --synthetic-calib")
+            calib_tiles: list[np.ndarray] = []
+            if args.calib_dir:
+                files = sorted(glob.glob(str(Path(args.calib_dir) / "*.np*")))[: args.calib_limit]
+                for f in files:
+                    st = load_stack_array(f)
+                    st = st[:, : args.tile_size, : args.tile_size]
+                    if st.shape[1] < args.tile_size or st.shape[2] < args.tile_size:
+                        pad = np.zeros((st.shape[0], args.tile_size, args.tile_size), dtype=st.dtype)
+                        pad[:, : st.shape[1], : st.shape[2]] = st
+                        st = pad
+                    calib_tiles.append(normalize_stack_zscore(st)[None, None])
+            elif args.synthetic_calib:
+                rng = np.random.default_rng(0)
+                for _ in range(args.calib_limit):
+                    calib_tiles.append(
+                        rng.standard_normal(
+                            (1, 1, args.input_depth, args.tile_size, args.tile_size)
+                        ).astype(np.float32)
+                    )
+            else:
+                raise ValueError(
+                    "--quant-method static-qdq requires either --calib-dir or --synthetic-calib"
+                )
 
-        qinfo = quantize_onnx_int8_qdq(
-            fp32_path,
-            args.out_int8,
-            calib_tiles,
-            quant_scope=args.quant_scope,
-        )
+            qinfo = quantize_onnx_int8_qdq(
+                fp32_path,
+                args.out_int8,
+                calib_tiles,
+                quant_scope=args.quant_scope,
+            )
+
         int8_p = Path(args.out_int8)
         res["out_int8"] = str(int8_p)
         res["int8_mb"] = round(int8_p.stat().st_size / (1024 * 1024), 2)
+        res["quant_method"] = qinfo["quant_method"]
+        if "avx2_safe" in qinfo:
+            res["avx2_safe"] = qinfo["avx2_safe"]
+        if "quantized_convs" in qinfo:
+            res["quantized_convs"] = qinfo["quantized_convs"]
         res["excluded_nodes"] = qinfo["excluded_nodes"]
         res["calibration_tiles"] = qinfo["calibration_tiles"]
         res["quant_scope_requested"] = qinfo["quant_scope_requested"]
@@ -450,13 +469,24 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     # export
-    pe = sub.add_parser("export", help="Export a public MIT .pth checkpoint to FP32 / INT8 QDQ ONNX.")
+    pe = sub.add_parser("export", help="Export a public MIT .pth checkpoint to FP32 / INT8 ONNX.")
     pe.add_argument("--checkpoint", required=True, help="Path to public MIT .pth checkpoint.")
     pe.add_argument("--out-fp32", required=True, help="Output FP32 .onnx path.")
-    pe.add_argument("--out-int8", default=None, help="Optional output Static INT8 QDQ .onnx path.")
-    pe.add_argument("--calib-dir", default=None, help="Directory of .npy/.npz CT stacks for INT8 calibration.")
-    pe.add_argument("--calib-limit", type=int, default=4, help="Max calibration tiles (default: 4).")
-    pe.add_argument("--synthetic-calib", action="store_true", help="Use random Gaussian calibration (smoke tests).")
+    pe.add_argument("--out-int8", default=None, help="Optional output INT8 .onnx path.")
+    pe.add_argument(
+        "--quant-method",
+        choices=("dynconv", "static-qdq"),
+        default="dynconv",
+        help="INT8 quantization method: dynconv (default, zero calibration) or static-qdq (legacy).",
+    )
+    pe.add_argument(
+        "--avx2-safe",
+        action="store_true",
+        help="Use 7-bit symmetric weights [-63, 63] in dynconv to prevent pre-VNNI x86 AVX2 saturation.",
+    )
+    pe.add_argument("--calib-dir", default=None, help="Directory of .npy/.npz CT stacks (static-qdq only).")
+    pe.add_argument("--calib-limit", type=int, default=4, help="Max calibration tiles for static-qdq (default: 4).")
+    pe.add_argument("--synthetic-calib", action="store_true", help="Random Gaussian calibration (static-qdq smoke tests).")
     pe.add_argument("--input-depth", type=int, default=17, help="Input Z depth (default: 17).")
     pe.add_argument("--tile-size", type=int, default=256, help="Export tile size (default: 256).")
     pe.add_argument("--opset", type=int, default=18, help="ONNX opset version (default: 18).")

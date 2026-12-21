@@ -98,4 +98,4 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.3.0"
+    assert proc.stdout.strip() == "0.3.1"
