@@ -91,7 +91,7 @@ def sha256_file(path: str | Path) -> str:
 
 def _download_atomic(url: str, dest: Path, *, timeout: float = 120.0) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "vesuvius-lite/0.3.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "vesuvius-lite/0.4.0"})
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".part", dir=str(dest.parent))
     tmp_path = Path(tmp_name)
     total = 0

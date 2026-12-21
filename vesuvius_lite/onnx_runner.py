@@ -67,7 +67,7 @@ ARM64_BF16_CONV3D_WARNING = (
 
 
 def load_stack_array(path: str | Path, key: str | None = None) -> np.ndarray:
-    """Load a (D, H, W) CT subvolume from .npy, .npz, or a folder of 2D slice images."""
+    """Load a (D, H, W) CT subvolume from .npy, .npz, multi-page .tif, or a slice folder."""
     p = Path(path)
     if p.is_dir():
         exts = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
@@ -90,8 +90,26 @@ def load_stack_array(path: str | Path, key: str | None = None) -> np.ndarray:
                 arr = data["stack_17"]
             elif "stack_21" in data.files:
                 arr = data["stack_21"][2:19]
+            elif "surface_volume" in data.files:
+                arr = data["surface_volume"]
+            elif "ct_canonical" in data.files:
+                arr = data["ct_canonical"]
             else:
                 arr = data[data.files[0]]
+    elif suf in (".tif", ".tiff"):
+        try:
+            import tifffile
+
+            arr = np.asarray(tifffile.imread(str(p)))
+        except ImportError:
+            from PIL import ImageSequence
+
+            with Image.open(p) as img:
+                frames = [
+                    np.asarray(f.convert("L") if f.mode not in ("L", "I;16", "F") else f)
+                    for f in ImageSequence.Iterator(img)
+                ]
+            arr = np.stack(frames, axis=0) if len(frames) > 1 else frames[0]
     else:
         raise ValueError(f"Unsupported stack format: {p}")
     if arr.ndim != 3:

@@ -1,8 +1,8 @@
-"""vesuvius-lite: fast CPU/MPS inference, S3 Zarr streaming, ensembling, Conv-LoRA, and audits."""
+"""vesuvius-lite: fast CPU/MPS inference, S3 Zarr streaming, ensembling, verification cards, GT audits, and Conv-LoRA."""
 
 from __future__ import annotations
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 from .audit import (
     load_array,
@@ -12,6 +12,13 @@ from .audit import (
     save_chiral_diagnostic_png,
     to_prob_and_u8,
 )
+from .gt_audit import (
+    GP2027_RESERVED_SCROLLS,
+    audit_reserved_scroll_firewall,
+    run_gt_audit,
+    run_gt_disagreement_triage,
+    save_gt_audit_strip_png,
+)
 from .hub import DEFAULT_HF_REPO, ONNX_HUB_PRESETS, resolve_onnx_model
 from .onnx_runner import (
     apply_antiflood_q75,
@@ -19,20 +26,37 @@ from .onnx_runner import (
     quantize_onnx_int8_dynconv,
     sigmoid,
 )
+from .verify import (
+    DEFAULT_VERIFY_MODELS,
+    compute_chiral_lift,
+    compute_offsheet_localization,
+    run_verify,
+    save_verify_card_png,
+)
 
 __all__ = [
     "__version__",
     "DEFAULT_HF_REPO",
+    "DEFAULT_VERIFY_MODELS",
+    "GP2027_RESERVED_SCROLLS",
     "ONNX_HUB_PRESETS",
     "apply_antiflood_q75",
+    "audit_reserved_scroll_firewall",
+    "compute_chiral_lift",
+    "compute_offsheet_localization",
     "load_array",
     "normalize_stack_zscore",
     "quantize_onnx_int8_dynconv",
     "resolve_onnx_model",
     "run_blank_fp_check",
     "run_chiral_check",
+    "run_gt_audit",
+    "run_gt_disagreement_triage",
+    "run_verify",
     "run_z2_check",
     "save_chiral_diagnostic_png",
+    "save_gt_audit_strip_png",
+    "save_verify_card_png",
     "sigmoid",
     "to_prob_and_u8",
 ]

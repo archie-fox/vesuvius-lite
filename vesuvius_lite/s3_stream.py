@@ -111,7 +111,7 @@ class ZarrV2Volume:
     ) -> None:
         self.remote = _is_remote_url(store)
         self.timeout = float(timeout)
-        self.headers = dict(headers) if headers else {"User-Agent": "vesuvius-lite/0.3.0"}
+        self.headers = dict(headers) if headers else {"User-Agent": "vesuvius-lite/0.4.0"}
         self.max_cache_bytes = max(1, int(max_cache_mb * 1024 * 1024))
 
         if self.remote:

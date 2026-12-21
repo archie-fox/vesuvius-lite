@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vesuvius-lite"
-version = "0.3.1"
-description = "Fast CPU/MPS inference, S3 OME-Zarr streaming, multi-model INT8 ensembling, Conv-LoRA, and ink audits for public MIT Vesuvius 2.5D ink models."
+version = "0.4.0"
+description = "Fast CPU/MPS inference, S3 OME-Zarr streaming, INT8 ensembling, First Letters verification cards, GP2027 GT audits, and Conv-LoRA for public MIT Vesuvius ink models."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Archie Fox" }]

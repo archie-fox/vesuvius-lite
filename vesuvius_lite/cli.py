@@ -1,4 +1,4 @@
-"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, lora, and audit."""
+"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, verify, gt-audit, lora, and audit."""
 
 from __future__ import annotations
 
@@ -395,7 +395,123 @@ def _cmd_lora(args: argparse.Namespace) -> int:
     raise ValueError(f"Unknown lora subcommand: {args.lora_mode}")
 
 
+def _parse_int_tuple(raw: str | None, expected_len: int, flag_name: str) -> tuple[int, ...] | None:
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if expected_len == 2 and len(parts) == 1:
+        val = int(parts[0])
+        return (val, val)
+    if len(parts) != expected_len:
+        raise ValueError(f"{flag_name} expects {expected_len} comma-separated integers, got {raw!r}")
+    return tuple(int(p) for p in parts)
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from .verify import run_verify
+
+    model_specs = [m.strip() for m in args.models.split(",") if m.strip()]
+    crop_zyx_raw = _parse_int_tuple(args.crop_zyx, 3, "--crop-zyx")
+    patch_hw_raw = _parse_int_tuple(args.patch_size, 2, "--patch-size") or (256, 256)
+    crop_zyx = (crop_zyx_raw[0], crop_zyx_raw[1], crop_zyx_raw[2]) if crop_zyx_raw else None
+    patch_hw = (patch_hw_raw[0], patch_hw_raw[1])
+
+    res = run_verify(
+        out_dir=args.out_dir,
+        input_path=args.input,
+        input_key=args.key,
+        tifxyz_dir=args.tifxyz,
+        zarr_store=args.zarr,
+        zarr_level=args.zarr_level,
+        cache_mb=args.cache_mb,
+        crop_zyx=crop_zyx,
+        patch_size=patch_hw,
+        prob_map_path=args.prob_map,
+        prob_rev_path=args.prob_rev,
+        prob_minus_path=args.prob_minus,
+        prob_plus_path=args.prob_plus,
+        ct_path=args.ct,
+        model_specs=model_specs,
+        chiral_mode=args.chiral_mode,
+        polarity=args.polarity,
+        depth_offset=args.depth_offset,
+        skip_offsheet=args.skip_offsheet,
+        combine=args.combine,
+        tile_size=args.tile_size,
+        tile_stride=args.tile_stride,
+        antiflood=args.antiflood,
+        antiflood_threshold=args.antiflood_thr,
+        min_signal=args.min_signal,
+        min_chiral_signal=args.min_chiral_signal,
+        min_chiral_ratio=args.min_chiral_ratio,
+        min_offsheet_ratio=args.min_offsheet_ratio,
+        threads=args.threads,
+        hf_repo=args.hf_repo,
+        cache_dir=args.cache_dir,
+        local_dir=args.local_dir,
+        base_url=args.base_url,
+        candidate_label=args.label,
+    )
+    _emit(res, args.json)
+    if args.strict:
+        return 0 if res["verdict"] == "PASS" else 1
+    return 0
+
+
+def _cmd_gt_audit(args: argparse.Namespace) -> int:
+    from .gt_audit import run_gt_audit
+
+    targets: list[str] = []
+    for item in (args.firewall or []):
+        targets.append(item)
+    if args.manifest:
+        targets.append(args.manifest)
+    if args.dataset_dir:
+        targets.append(args.dataset_dir)
+
+    model_specs = [m.strip() for m in (args.models or "").split(",") if m.strip()]
+    res = run_gt_audit(
+        out_dir=args.out_dir,
+        firewall_targets=targets,
+        safety_margin_voxels=args.safety_margin,
+        ct_path=args.ct,
+        ct_key=args.ct_key,
+        gt_path=args.gt,
+        gt_key=args.gt_key,
+        sup_path=args.sup_mask,
+        gt_mode=args.gt_mode,
+        prob_path=args.prob,
+        prob_key=args.prob_key,
+        prob_rev_path=args.prob_rev,
+        prob_minus_path=args.prob_minus,
+        prob_plus_path=args.prob_plus,
+        normal_path=args.normal,
+        model_specs=model_specs,
+        depth_offset=args.depth_offset,
+        tile_size=args.tile_size,
+        tile_stride=args.tile_stride,
+        antiflood=args.antiflood,
+        antiflood_threshold=args.antiflood_thr,
+        high_thr=args.high_thr,
+        low_thr=args.low_thr,
+        min_area=args.min_area,
+        min_interior_dist=args.min_interior_dist,
+        min_chiral_ratio=args.min_chiral_ratio,
+        min_offsheet_ratio=args.min_offsheet_ratio,
+        top_k=args.top_k,
+        threads=args.threads,
+        hf_repo=args.hf_repo,
+        cache_dir=args.cache_dir,
+        local_dir=args.local_dir,
+        base_url=args.base_url,
+    )
+    _emit(res, args.json)
+    return 0 if res["passed"] else 1
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
+    if args.audit_mode == "gt-audit":
+        return _cmd_gt_audit(args)
     if args.audit_mode == "chiral-check":
         res = run_chiral_check(
             args.fwd,
@@ -459,10 +575,63 @@ def _add_hub_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--base-url", default=None, help="Optional custom HTTP base URL instead of HuggingFace.")
 
 
+def _add_gt_audit_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--firewall",
+        nargs="+",
+        default=[],
+        help="Manifest(s), file(s), or dataset folder(s) to check against the 13 GP2027 reserved scrolls.",
+    )
+    parser.add_argument("--manifest", default=None, help="Alias for --firewall (JSON/CSV training manifest).")
+    parser.add_argument("--dataset-dir", default=None, help="Alias for --firewall (dataset directory to scan).")
+    parser.add_argument(
+        "--safety-margin",
+        type=int,
+        default=128,
+        help="Voxel safety buffer below reserved top-1/3 z-boundary (default: 128).",
+    )
+    parser.add_argument("--ct", default=None, help="Public 2D or 3D CT patch/stack (.npy/.npz/.tif/dir).")
+    parser.add_argument("--ct-key", default=None, help="Array key for --ct .npz files.")
+    parser.add_argument("--gt", default=None, help="Read-only GT ink mask (.npy/.npz/.png/.tif; never modified).")
+    parser.add_argument("--gt-key", default=None, help="Array key for --gt .npz files.")
+    parser.add_argument("--sup-mask", default=None, help="Optional supervision/valid mask matching --gt.")
+    parser.add_argument(
+        "--gt-mode",
+        choices=("auto", "binary", "ternary"),
+        default="auto",
+        help="GT mask encoding: auto, binary (>0=ink), or ternary (0=ignore, 1=bg, 2=ink).",
+    )
+    parser.add_argument("--prob", default=None, help="Precomputed 2D/3D model probability map (.npy/.npz/.png/.tif).")
+    parser.add_argument("--prob-key", default=None, help="Array key for --prob .npz files.")
+    parser.add_argument("--prob-rev", default=None, help="Optional reversed-depth/180-deg control probability map.")
+    parser.add_argument("--prob-minus", default=None, help="Optional -8vx off-sheet probability map.")
+    parser.add_argument("--prob-plus", default=None, help="Optional +8vx off-sheet probability map.")
+    parser.add_argument("--normal", default=None, help="Optional surface normal map (3,H,W) or (H,W,3) for fold triage.")
+    parser.add_argument(
+        "--models",
+        default=None,
+        help="Optional comma-separated DynConv ONNX presets/paths to compute prob/rev/off-sheet automatically.",
+    )
+    parser.add_argument("--depth-offset", type=int, default=8, help="Off-sheet depth shift in voxels (default: 8).")
+    parser.add_argument("--tile-size", type=int, default=256, help="ONNX tile size (default: 256).")
+    parser.add_argument("--tile-stride", type=int, default=None, help="ONNX tile stride (default: tile_size // 2).")
+    parser.add_argument("--high-thr", type=float, default=0.65, help="High-confidence model threshold (default: 0.65).")
+    parser.add_argument("--low-thr", type=float, default=0.20, help="Low-confidence model threshold on GT=1 (default: 0.20).")
+    parser.add_argument("--min-area", type=int, default=16, help="Minimum connected-component area in px (default: 16).")
+    parser.add_argument("--min-interior-dist", type=float, default=4.0, help="Min distance from GT=1 for missing-GT stroke (default: 4.0).")
+    parser.add_argument("--min-chiral-ratio", type=float, default=1.8, help="Min chiral lift for missing-GT stroke (default: 1.8).")
+    parser.add_argument("--min-offsheet-ratio", type=float, default=1.35, help="Min off-sheet localization ratio (default: 1.35).")
+    parser.add_argument("--top-k", type=int, default=6, help="Number of top disagreements in report/strip (default: 6).")
+    parser.add_argument("--threads", type=int, default=4, help="CPU thread cap when using --models (default: 4).")
+    parser.add_argument("--out-dir", default=None, help="Output directory for gt_audit_report.json and gt_audit_strip.png.")
+    _add_antiflood_args(parser)
+    _add_hub_args(parser)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="vesuvius-lite",
-        description="Fast CPU/MPS inference, S3 OME-Zarr streaming, INT8 ensembling, Conv-LoRA, and audits.",
+        description="Fast CPU/MPS inference, S3 OME-Zarr streaming, INT8 ensembling, verification cards, GT audits, and Conv-LoRA.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
@@ -546,6 +715,59 @@ def build_parser() -> argparse.ArgumentParser:
     _add_antiflood_args(pens)
     _add_hub_args(pens)
 
+    # verify (one-command First Letters $50K candidate verification card)
+    pv = sub.add_parser(
+        "verify",
+        help="Generate a First Letters candidate verification card (chiral lift + -8/0/+8 off-sheet + Hann tiles).",
+    )
+    _add_input_and_stream_args(pv, include_direction=False)
+    pv.add_argument("--crop-zyx", default=None, help="Optional Z,Y,X patch center to crop from 3D volume or --zarr.")
+    pv.add_argument("--patch-size", default="256,256", help="Patch H,W (or single int) for --crop-zyx (default: 256,256).")
+    pv.add_argument("--prob-map", default=None, help="Optional precomputed ink probability map (skip ONNX inference).")
+    pv.add_argument("--prob-rev", default=None, help="Optional precomputed reversed/180-deg control map for --prob-map.")
+    pv.add_argument("--prob-minus", default=None, help="Optional precomputed -8vx off-sheet map for --prob-map.")
+    pv.add_argument("--prob-plus", default=None, help="Optional precomputed +8vx off-sheet map for --prob-map.")
+    pv.add_argument("--ct", default=None, help="Optional CT slice/stack background for --prob-map verification card.")
+    pv.add_argument(
+        "--models",
+        default="argus-v3,reader-v3,reader-v4",
+        help="Comma-separated DynConv ONNX presets or paths (default: argus-v3,reader-v3,reader-v4).",
+    )
+    pv.add_argument("--out-dir", required=True, help="Output directory for verify_card.png, verify_report.json, and maps.")
+    pv.add_argument(
+        "--chiral-mode",
+        choices=("depth-reverse", "rot180", "both"),
+        default="depth-reverse",
+        help="Orientation control: depth-reverse (180 deg normal flip, default), rot180, or both.",
+    )
+    pv.add_argument(
+        "--polarity",
+        choices=("auto", "forward", "reverse"),
+        default="auto",
+        help="Reading-side selection for chiral lift (default: auto).",
+    )
+    pv.add_argument("--depth-offset", type=int, default=8, help="Off-sheet depth shift in voxels (default: 8).")
+    pv.add_argument("--skip-offsheet", action="store_true", help="Skip +/-depth-offset off-sheet bleed evaluation.")
+    pv.add_argument("--combine", choices=("logit", "prob"), default="logit", help="Ensemble averaging space (default: logit).")
+    pv.add_argument("--tile-size", type=int, default=256, help="Hann-windowed tile size (default: 256).")
+    pv.add_argument("--tile-stride", type=int, default=None, help="Tile stride (default: tile_size // 2 for 50%% Hann overlap).")
+    pv.add_argument("--min-signal", type=float, default=0.15, help="Min p99 reading signal for PASS (default: 0.15).")
+    pv.add_argument("--min-chiral-signal", type=float, default=0.10, help="Min p99 clean chiral signal for PASS (default: 0.10).")
+    pv.add_argument("--min-chiral-ratio", type=float, default=1.5, help="Min chiral lift ratio for PASS (default: 1.5).")
+    pv.add_argument("--min-offsheet-ratio", type=float, default=1.35, help="Min on/off-sheet localization ratio for PASS (default: 1.35).")
+    pv.add_argument("--label", default=None, help="Optional candidate label printed on verify_card.png.")
+    pv.add_argument("--strict", action="store_true", help="Return exit code 1 unless verdict is PASS.")
+    pv.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
+    _add_antiflood_args(pv)
+    _add_hub_args(pv)
+
+    # gt-audit (top-level GP2027 firewall + GT disagreement triage)
+    pgt = sub.add_parser(
+        "gt-audit",
+        help="Audit GP2027 reserved-scroll firewall (0/13) and 3D/2D GT vs model disagreements (read-only on GT).",
+    )
+    _add_gt_audit_args(pgt)
+
     # lora
     pl = sub.add_parser("lora", help="Inspect, fine-tune, or losslessly merge Conv-LoRA adapters.")
     lsub = pl.add_subparsers(dest="lora_mode", required=True)
@@ -603,11 +825,30 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--threshold-u8", type=int, default=64, help="FP uint8 threshold (default: 64).")
     ab.add_argument("--max-fp-rate", type=float, default=0.0, help="Max allowed FP rate (default: 0.0).")
 
+    ag = asub.add_parser(
+        "gt-audit",
+        help="Audit GP2027 reserved-scroll firewall (0/13) and 3D/2D GT disagreements (alias for `vesuvius-lite gt-audit`).",
+    )
+    _add_gt_audit_args(ag)
+
     return p
 
 
+def _normalize_cli_argv(argv: list[str] | None) -> list[str] | None:
+    """Allow `vesuvius-lite audit --gt-audit ...` as an alias for `vesuvius-lite audit gt-audit ...`."""
+    if argv is None:
+        raw = list(sys.argv[1:])
+    else:
+        raw = list(argv)
+    for i, tok in enumerate(raw):
+        if tok == "audit" and i + 1 < len(raw) and raw[i + 1] == "--gt-audit":
+            raw[i + 1] = "gt-audit"
+            break
+    return raw
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_normalize_cli_argv(argv))
     if args.command == "export":
         return _cmd_export(args)
     if args.command == "infer":
@@ -616,6 +857,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_run(args)
     if args.command == "ensemble":
         return _cmd_ensemble(args)
+    if args.command == "verify":
+        return _cmd_verify(args)
+    if args.command == "gt-audit":
+        return _cmd_gt_audit(args)
     if args.command == "lora":
         return _cmd_lora(args)
     if args.command == "audit":
