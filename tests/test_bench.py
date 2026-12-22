@@ -175,10 +175,12 @@ def test_bench_rectina_preset_via_local_dir_without_fp32_ref(
         threads=1,
         warmup=0,
         timing_runs=1,
+        norm="auto",
     )
     assert len(rep["models"]) == 1
     m0 = rep["models"][0]
     assert m0["name"] == "rectina-m4"
+    assert m0["norm"] == "robust_mad"
     assert m0["has_fp32_reference"] is False
     assert 0.0 <= m0["int8_eq_auc"] <= 1.0
     md = (out_dir / "bench_summary.md").read_text(encoding="utf-8")

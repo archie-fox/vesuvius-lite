@@ -34,8 +34,11 @@ def test_registry_contains_eight_mit_models() -> None:
         assert meta["input_depth"] == 17
         assert meta["stem_channels"] == 16
     assert PUBLIC_MODEL_REGISTRY["rectina-m4"]["repo"] == "evilaliv3/rectina"
+    assert PUBLIC_MODEL_REGISTRY["rectina-m4"]["recommended_norm"] == "robust_mad"
     assert PUBLIC_MODEL_REGISTRY["rectina-m5"]["recommended_tile_size"] == 128
+    assert PUBLIC_MODEL_REGISTRY["rectina-m5"]["recommended_norm"] == "robust_mad"
     assert PUBLIC_MODEL_REGISTRY["rectina-m6"]["recommended_tile_size"] == 384
+    assert PUBLIC_MODEL_REGISTRY["rectina-m6"]["recommended_norm"] == "robust_mad"
 
 
 def test_full_architecture_param_count_matches_ink_9um() -> None:

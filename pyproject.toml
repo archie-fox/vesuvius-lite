@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vesuvius-lite"
-version = "0.7.0"
-description = "Zero-PyTorch multi-scroll CPU ink engine (DynConv INT8 ONNX across 6+ public MIT 2.5D readers incl. Rectina M4-M6, Argus V3, Reader V3/V4), jump-safe S3 OME-Zarr streaming, Conv-LoRA, and 3D pre-submission verification."
+version = "0.8.0"
+description = "Zero-PyTorch multi-scroll CPU ink engine (DynConv INT8 ONNX across 8 hub-ready public MIT 2.5D readers incl. Rectina M4-M6, Argus V3, Reader V3/V4, ScribblePU, ink-9um), jump-safe S3 OME-Zarr streaming, Conv-LoRA, and 3D pre-submission verification."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Archie Fox" }]

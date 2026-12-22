@@ -210,7 +210,8 @@ def test_cli_export_rectina_presets_and_out_dir(
     out_m5 = json.loads(capsys.readouterr().out)
     assert out_m5["preset"] == "rectina-m5"
     assert out_m5["upstream_repo"] == "evilaliv3/rectina"
-    assert out_m5["hub_hosted"] is False
+    assert out_m5["hub_hosted"] is True
+    assert out_m5["dynamic_spatial"] is True
     assert (out_dir_m5 / "rectina-m5-fp32.onnx").is_file()
     assert (out_dir_m5 / "rectina-m5-int8.onnx").is_file()
 
@@ -253,5 +254,78 @@ def test_cli_export_rectina_presets_and_out_dir(
     assert rc6 == 0
     out_m6 = json.loads(capsys.readouterr().out)
     assert out_m6["preset"] == "rectina-m6"
+    assert out_m6["hub_hosted"] is True
+    assert out_m6["dynamic_spatial"] is True
     assert out_m6["upstream_fetch"]["source"] == "download"
     assert (out_dir_m6 / "rectina-m6-int8.onnx").is_file()
+
+
+def test_cli_run_and_ensemble_auto_norm_and_auto_stride(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local_dir = tmp_path / "exports"
+    local_dir.mkdir()
+    export_onnx_fp32(
+        tiny_model,
+        local_dir / "rectina-m6-int8.onnx",
+        input_depth=5,
+        tile_size=16,
+        dynamic_spatial=True,
+    )
+    stack = np.random.default_rng(13).integers(30, 220, size=(5, 32, 32), dtype=np.uint8)
+    in_p = tmp_path / "slab.npy"
+    np.save(in_p, stack)
+
+    out_p = tmp_path / "pred_m6.npy"
+    rc = main(
+        [
+            "--json",
+            "run",
+            "--model",
+            "rectina-m6",
+            "--local-dir",
+            str(local_dir),
+            "--input",
+            str(in_p),
+            "--out",
+            str(out_p),
+            "--tile-size",
+            "16",
+            "--norm",
+            "auto",
+            "--threads",
+            "2",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["norm"] == "robust_mad"
+    assert payload["tile_size"] == 16
+    assert payload["stride"] == 12
+    assert np.load(out_p).shape == (32, 32)
+
+    ens_dir = tmp_path / "ens_auto"
+    rc_e = main(
+        [
+            "--json",
+            "ensemble",
+            "--models",
+            "rectina-m6",
+            "--local-dir",
+            str(local_dir),
+            "--input",
+            str(in_p),
+            "--out-dir",
+            str(ens_dir),
+            "--tile-size",
+            "32",
+            "--norm",
+            "auto",
+            "--threads",
+            "2",
+        ]
+    )
+    assert rc_e == 0
+    epayload = json.loads(capsys.readouterr().out)
+    assert epayload["norm"] == "auto"
+    assert epayload["models"][0]["norm"] == "robust_mad"

@@ -255,6 +255,7 @@ def run_onnx_ensemble(
     threads: int = 4,
     tile_size: int = 256,
     stride: int = 192,
+    norm: str = "zscore",
     hf_repo: str = DEFAULT_HF_REPO,
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
@@ -289,6 +290,7 @@ def run_onnx_ensemble(
             base_url=base_url,
         )
         m_name = resolve_meta["name"]
+        m_norm = str(resolve_meta.get("recommended_norm", "zscore")) if norm == "auto" else norm
         m_t0 = time.perf_counter()
         runner = ONNXInkRunner(m_path, threads=threads)
 
@@ -300,6 +302,7 @@ def run_onnx_ensemble(
             antiflood=antiflood,
             antiflood_threshold=antiflood_threshold,
             return_logits=True,
+            norm=m_norm,
         )
         if spatial_mask is not None:
             prob_f = np.where(spatial_mask, prob_f, 0.0).astype(np.float32)
@@ -313,6 +316,7 @@ def run_onnx_ensemble(
             "name": m_name,
             "path": str(m_path),
             "source": resolve_meta["source"],
+            "norm": m_norm,
             "sha256": sha256_file(m_path),
             "size_mb": round(m_path.stat().st_size / (1024 * 1024), 2),
             "prob_p995": round(float(np.percentile(prob_f, 99.5)), 5),
@@ -330,6 +334,7 @@ def run_onnx_ensemble(
                 antiflood=antiflood,
                 antiflood_threshold=antiflood_threshold,
                 return_logits=True,
+                norm=m_norm,
             )
             if spatial_mask is not None:
                 prob_r = np.where(spatial_mask, prob_r, 0.0).astype(np.float32)
@@ -415,6 +420,7 @@ def run_onnx_ensemble(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "input_shape": list(stack_dhw.shape),
         "combine": combine,
+        "norm": norm,
         "antiflood": bool(antiflood),
         "antiflood_threshold": float(antiflood_threshold),
         "auto_polarity": bool(auto_polarity),

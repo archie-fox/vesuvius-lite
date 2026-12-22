@@ -71,29 +71,38 @@ ONNX_HUB_PRESETS: dict[str, dict[str, Any]] = {
         "license": "MIT",
         "input_depth": 17,
         "recommended_tile_size": 256,
+        "recommended_norm": "robust_mad",
         "hub_hosted": True,
     },
     "rectina-m5": {
         "filename": "rectina-m5-int8.onnx",
-        "sha256": None,
+        "sha256": "4787dbeb3d5491e6156fc03ac52be0bd6dce79ba5dfeaae8c43193cd1dbf1f63",
         "upstream_repo": "evilaliv3/rectina",
         "upstream_file": "m5/ckpt_040000.pth",
+        "upstream_commit": "237afe255f8bc31ba10c8e8b2f751cba47ba4b70",
+        "upstream_sha256": "77043c4168b304352915e0b286b39d47541639273104b3e1ddcb64848610a3cf",
         "author": "Giovanni Pellerano",
         "license": "MIT",
         "input_depth": 17,
         "recommended_tile_size": 128,
-        "hub_hosted": False,
+        "recommended_norm": "robust_mad",
+        "dynamic_spatial": True,
+        "hub_hosted": True,
     },
     "rectina-m6": {
         "filename": "rectina-m6-int8.onnx",
-        "sha256": None,
+        "sha256": "9e879675719c46a9aa586da9f0db269c300538311746eface3b5203d0d9cd2f6",
         "upstream_repo": "evilaliv3/rectina",
         "upstream_file": "m6/ckpt_020000.pth",
+        "upstream_commit": "237afe255f8bc31ba10c8e8b2f751cba47ba4b70",
+        "upstream_sha256": "586d06892d9967f86d78ca45d57f648c519e1f26cc1139633032d21ff03839b7",
         "author": "Giovanni Pellerano",
         "license": "MIT",
         "input_depth": 17,
         "recommended_tile_size": 384,
-        "hub_hosted": False,
+        "recommended_norm": "robust_mad",
+        "dynamic_spatial": True,
+        "hub_hosted": True,
     },
 }
 
@@ -240,6 +249,14 @@ def resolve_onnx_model(
     entry = ONNX_HUB_PRESETS[preset]
     filename = entry["filename"]
 
+    preset_extras: dict[str, Any] = {
+        "upstream_repo": entry["upstream_repo"],
+        "license": entry["license"],
+    }
+    for k in ("author", "recommended_tile_size", "recommended_norm", "dynamic_spatial"):
+        if k in entry:
+            preset_extras[k] = entry[k]
+
     if local_dir is not None:
         local_candidate = Path(local_dir) / filename
         if local_candidate.is_file():
@@ -248,8 +265,7 @@ def resolve_onnx_model(
                 "source": "local_dir",
                 "path": str(local_candidate),
                 "cached": True,
-                "upstream_repo": entry["upstream_repo"],
-                "license": entry["license"],
+                **preset_extras,
             }
 
     cdir = Path(cache_dir) if cache_dir is not None else default_cache_dir()
@@ -268,8 +284,7 @@ def resolve_onnx_model(
                 "hf_repo": hf_repo,
                 "path": str(cached_path),
                 "cached": True,
-                "upstream_repo": entry["upstream_repo"],
-                "license": entry["license"],
+                **preset_extras,
             }
 
     if not entry.get("hub_hosted", True) and base_url is None and hf_repo == DEFAULT_HF_REPO:
@@ -301,6 +316,5 @@ def resolve_onnx_model(
         "bytes_downloaded": nbytes,
         "path": str(cached_path),
         "cached": False,
-        "upstream_repo": entry["upstream_repo"],
-        "license": entry["license"],
+        **preset_extras,
     }

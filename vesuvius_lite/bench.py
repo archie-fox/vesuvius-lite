@@ -1,8 +1,8 @@
 """One-command reproducible precision benchmark (`vesuvius-lite bench`).
 
-Reproduces the 40-pair `onesheet-bench-pairs` FP32-vs-INT8 evaluation across
-all 5 public MIT `Local3DStem2DUNet` models using pure NumPy + ONNX Runtime
-(zero PyTorch required):
+Reproduces the `onesheet-bench-pairs` FP32-vs-INT8 evaluation across public MIT
+`Local3DStem2DUNet` models (Rectina M4-M6, Argus V3, Reader V3/V4, ScribblePU,
+ink-9um) using pure NumPy + ONNX Runtime (zero PyTorch required):
   - Downloads and SHA-256 verifies `onesheet-bench-pairs` when `--fetch-bench` is set
   - Computes equal-scroll AP, ROC-AUC, FPR@80%rec, AP drop vs FP32, worst-chip AP delta
   - Computes Pearson r, MAE, logit SQNR (dB), and extra FPs @ 80% recall vs FP32
@@ -39,7 +39,7 @@ from .hub import (
 )
 from .onnx_runner import (
     ONNXInkRunner,
-    normalize_stack_zscore,
+    normalize_stack,
     predict_stack_2d,
     sigmoid,
 )
@@ -300,9 +300,14 @@ def _find_fp32_reference_dir(
     return None
 
 
-def _predict_single_chip_logits(runner: ONNXInkRunner, ct_dhw: np.ndarray) -> np.ndarray:
+def _predict_single_chip_logits(
+    runner: ONNXInkRunner,
+    ct_dhw: np.ndarray,
+    *,
+    norm: str = "zscore",
+) -> np.ndarray:
     """Run exact single-tile inference matching onesheet-bench-pairs, with tiled fallback."""
-    x = normalize_stack_zscore(ct_dhw)[None, None].astype(np.float32)
+    x = normalize_stack(ct_dhw, mode=norm)[None, None].astype(np.float32)
     h, w = int(ct_dhw.shape[1]), int(ct_dhw.shape[2])
     exp_d = runner.expected_input_depth
     if exp_d is None or ct_dhw.shape[0] == exp_d:
@@ -319,6 +324,7 @@ def _predict_single_chip_logits(runner: ONNXInkRunner, ct_dhw: np.ndarray) -> np
         stride=min(256, max(h, w)),
         antiflood=False,
         return_logits=True,
+        norm=norm,
     )
     return logits.astype(np.float32)
 
@@ -384,6 +390,7 @@ def run_precision_benchmark(
     warmup: int = 1,
     timing_runs: int = 3,
     verify_sha256: bool = True,
+    norm: str = "zscore",
     hf_repo: str = DEFAULT_HF_REPO,
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
@@ -446,16 +453,17 @@ def run_precision_benchmark(
             base_url=base_url,
         )
         m_name = explicit_name or str(resolve_meta["name"])
+        m_norm = str(resolve_meta.get("recommended_norm", "zscore")) if norm == "auto" else norm
         runner = ONNXInkRunner(model_path, threads=threads)
 
         # Warmup + latency benchmark on focus chip
         focus_ct = ct_chips[focus_sid]
         for _ in range(max(0, int(warmup))):
-            _ = _predict_single_chip_logits(runner, focus_ct)
+            _ = _predict_single_chip_logits(runner, focus_ct, norm=m_norm)
         timings_ms: list[float] = []
         for _ in range(max(1, int(timing_runs))):
             t0 = time.perf_counter()
-            _ = _predict_single_chip_logits(runner, focus_ct)
+            _ = _predict_single_chip_logits(runner, focus_ct, norm=m_norm)
             timings_ms.append((time.perf_counter() - t0) * 1000.0)
 
         ref_dir = _find_fp32_reference_dir(m_name, bench_root, fp32_root)
@@ -472,7 +480,7 @@ def run_precision_benchmark(
         for c in cases:
             sid = str(c["sid"])
             scroll = str(c["scroll"])
-            z = _predict_single_chip_logits(runner, ct_chips[sid])
+            z = _predict_single_chip_logits(runner, ct_chips[sid], norm=m_norm)
             p = sigmoid(z)
             lbl = label_chips[sid]
             keep = lbl > 0
@@ -555,6 +563,7 @@ def run_precision_benchmark(
                 "name": m_name,
                 "path": str(model_path),
                 "source": resolve_meta["source"],
+                "norm": m_norm,
                 "sha256": sha256_file(model_path),
                 "size_mb": round(model_path.stat().st_size / (1024 * 1024), 2),
                 "median_ms_per_tile": round(float(np.median(timings_ms)), 1),
@@ -613,6 +622,7 @@ def run_precision_benchmark(
         "num_scrolls": len(scrolls),
         "scrolls": scrolls,
         "focus_sid": focus_sid,
+        "norm": norm,
         "sha256_verified": bool(verify_sha256),
         "system": {
             "platform": platform.platform(),

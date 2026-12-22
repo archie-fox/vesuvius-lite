@@ -63,6 +63,7 @@ PUBLIC_MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "input_depth": 17,
         "stem_channels": 16,
         "recommended_tile_size": 256,
+        "recommended_norm": "robust_mad",
     },
     "rectina-m5": {
         "repo": "evilaliv3/rectina",
@@ -72,6 +73,7 @@ PUBLIC_MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "input_depth": 17,
         "stem_channels": 16,
         "recommended_tile_size": 128,
+        "recommended_norm": "robust_mad",
     },
     "rectina-m6": {
         "repo": "evilaliv3/rectina",
@@ -81,6 +83,7 @@ PUBLIC_MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "input_depth": 17,
         "stem_channels": 16,
         "recommended_tile_size": 384,
+        "recommended_norm": "robust_mad",
     },
 }
 

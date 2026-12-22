@@ -3,9 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/archie-fox/vesuvius-lite/blob/main/notebooks/vesuvius_lite_quickstart.ipynb)
 [![HF ONNX Hub](https://img.shields.io/badge/HuggingFace-vesuvius--lite--onnx-yellow.svg)](https://huggingface.co/archie-fox/vesuvius-lite-onnx)
-[![Tests](https://img.shields.io/badge/pytest-74%20passed-brightgreen.svg)](#tests)
+[![Tests](https://img.shields.io/badge/pytest-76%20passed-brightgreen.svg)](#tests)
 
-Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **6 hub-ready MIT 2.5D ink models** (`rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** directly from S3 OME-Zarr + `.tifxyz` on any laptop (`run`, `ensemble`), export **`rectina-m5` & `rectina-m6`** locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `audit-pred`, `gt-audit`).
+Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** directly from S3 OME-Zarr + `.tifxyz` on any laptop (`run`, `ensemble`), export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `audit-pred`, `gt-audit`).
 
 Companion 3D post-processor: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight, `Z2`-exact sheet-tangent 3D ink sharpening & cross-wrap bleed suppression with OME-Zarr/TIFF CLI).
 
@@ -23,22 +23,23 @@ Companion 3D post-processor: **[stad3d](https://github.com/archie-fox/stad3d)** 
 
 *On `@lazyyboyyy`'s real `PHerc0841 (20260220213127)` stress chip, legacy Static QDQ INT8 clipped `0.02%` of extreme `stages.2` Conv outputs before `InstanceNorm2d`, adding **`+4,004` false positives** at 80% recall (`16.8 dB` SQNR). `vesuvius-lite` `DynConv` (`DynamicQuantizeLinear` + per-channel `ConvInteger` -> exact FP32 into `InstanceNorm2d`) eliminates pre-`InstanceNorm2d` clipping with **zero calibration data**, cutting extra FPs to **`-59` vs FP32** (`26.2 dB` SQNR, `r = 0.9989`; independently replicated on CPU by `@jamiejmann`).*
 
-## Supported MIT 2.5D Ink Readers (6 Hub-Ready + 2 Local-Export Presets)
+## Supported MIT 2.5D Ink Readers (8 Hub-Ready Models)
 
-All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um`, 34.55M parameters) architecture. Evaluated across all 8 multi-scroll chips (`PHerc0841`, `PHerc1447`, `PHerc0306B`, `PHerc0846B`) from `onesheet-bench-pairs` with zero calibration data (`--quant-scope auto`, ARM64 CPU):
+All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um`, 34.55M parameters) architecture. Evaluated across all 8 multi-scroll chips (`PHerc0841`, `PHerc1447`, `PHerc0306B`, `PHerc0846B`) from `onesheet-bench-pairs` with zero calibration data (`--quant-scope auto`, `zscore` protocol, ARM64 CPU):
 
 | Preset | Upstream MIT Model | Availability | Size (`FP32 -> INT8`) | Scope | 4-Scroll AUC (`FP32 -> DynConv`) | 4-Scroll AP Delta | Mean `r` | Logit / Prob SQNR | `20260220213127` FP@80%rec |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`rectina-m4`** | `evilaliv3/rectina` (`m4`) | Hub (`v0.7.0`) | 131.9 -> **36.0 MB** | `all` | 0.9136 -> **0.9129** | -0.00047 | **0.9993** | 30.7 / 38.7 dB | `1,891` (**-107**) |
+| **`rectina-m6`** | `evilaliv3/rectina` (`m6`)* | Hub (`v0.8.0`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9246 -> **0.9241** (`0.9262`†) | -0.00070 (`+0.00020`†) | **0.9994** (`0.9996`†) | 30.8 / 39.0 dB (`32.3 / 40.2`†) | **`1,667`** (+112) |
+| **`rectina-m5`** | `evilaliv3/rectina` (`m5`)* | Hub (`v0.8.0`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9156 -> **0.9164** (`0.9193`†) | **+0.00047** (`+0.00014`†) | **0.9992** (`0.9994`†) | 29.5 / 37.6 dB (`30.4 / 38.5`†) | `4,677` (**-24**) |
+| **`rectina-m4`** | `evilaliv3/rectina` (`m4`)* | Hub (`v0.7.0`) | 131.9 -> **36.0 MB** | `all` | 0.9136 -> **0.9129** | -0.00047 | **0.9993** | 30.7 / 38.7 dB | `1,891` (**-107**) |
 | **`argus-v3`** | `ruiconte/argus-v3` | Hub | 131.9 -> **36.0 MB** | `all` | 0.9104 -> **0.9096** | -0.00139 | **0.9996** | 31.0 dB (z) | `2,178` (**-34**) |
 | **`reader-v4`** | `domenicor046/reader-v4` | Hub | 131.9 -> **45.7 MB** | `encoder` | 0.9038 -> **0.9007** | -0.00188 | **0.9997** | 34.2 dB (z) | `2,594` (**-16**) |
 | **`reader-v3`** | `domenicor046/reader-v3` | Hub | 131.9 -> **36.0 MB** | `all` | 0.8970 -> **0.8942** | **+0.00094** | **0.9994** | 30.9 dB (z) | `4,107` (**+10**) |
 | **`scribble-pu`** | `domenicor046/scribble-pu` | Hub | 131.9 -> **36.0 MB** | `all` | 0.8570 -> **0.8520** | -0.00081 | **0.9995** | 31.6 dB (z) | `6,093` (**-53**) |
 | **`ink-9um`** | `scrollprize/ink_9um` | Hub | 131.9 -> **36.0 MB** | `all` | 0.7217 -> **0.7190** | -0.00026 | **0.9982** | 28.8 dB (z) | **`8,038` (-59, vs +4,004)** |
-| **`rectina-m5`** | `evilaliv3/rectina` (`m5`) | Local CLI `export`* | 131.9 -> **36.0 MB** | `all` | 0.9156 -> **0.9164** | **+0.00047** | **0.9992** | 37.6 dB (p) | `4,677` (**-24**) |
-| **`rectina-m6`** | `evilaliv3/rectina` (`m6`) | Local CLI `export`* | 131.9 -> **36.0 MB** | `all` | 0.9246 -> **0.9241** | -0.00070 | **0.9994** | 39.0 dB (p) | `1,667` (+112) |
 
-*\*Respecting upstream author Giovanni Pellerano (`evilaliv3`), `rectina-m5` and `rectina-m6` weights are **not** redistributed on `archie-fox/vesuvius-lite-onnx` until upstream sign-off. Export your own local `36.0 MB` `DynConv` INT8 ONNX in 1 command with `vesuvius-lite export --preset rectina-m6 --checkpoint <m6/ckpt_020000.pth> --out-dir ./exports`, then run/ensemble/bench with `--local-dir ./exports`.*
+*\*`rectina-m4`, `rectina-m5`, and `rectina-m6` are MIT `DynConv` INT8 exports of [`evilaliv3/rectina`](https://huggingface.co/evilaliv3/rectina) (Copyright (c) 2026 Giovanni Pellerano), hosted on `archie-fox/vesuvius-lite-onnx` with explicit upstream author permission. `rectina-m5` and `rectina-m6` are exported with dynamic spatial axes (`['batch', 1, 17, 'height', 'width']`) so they run natively at `128px`, `256px`, and `384px` (`--tile-size 128|256|384`).*
+*†With Rectina's native `[p1, p99]` `robust_mad` normalization (`--norm robust-mad` or `--norm auto`).*
 
 ### Independent Community CPU Replication (`@jamiejmann` & `@lazyyboyyy`)
 
@@ -51,7 +52,7 @@ Independently replicated on CPU by `@jamiejmann` across 4 labeled scrolls (`PHer
 
 | Workflow | Command | Needs PyTorch? | What It Does |
 | :--- | :--- | :---: | :--- |
-| **1-Command CPU / S3 Ink Reading** | `vesuvius-lite run` / `ensemble` | No | Stream `.tifxyz` + S3 OME-Zarr through 6 hub `DynConv` INT8 readers (`36-46 MB`) with jump masking & `AF_Q75` |
+| **1-Command CPU / S3 Ink Reading** | `vesuvius-lite run` / `ensemble` | No | Stream `.tifxyz` + S3 OME-Zarr through 8 hub `DynConv` INT8 readers (`36-46 MB`) with `--norm auto`, jump masking & `AF_Q75` |
 | **40+ Pair Precision Benchmark** | `vesuvius-lite bench --fetch-bench` | No | Reproduce `onesheet-bench-pairs` FP32-vs-INT8 AUC/AP/SQNR/FP@80% metrics with SHA-256 verification |
 | **Local `DynConv` Export (`M4/M5/M6`)** | `vesuvius-lite export --preset` | Yes | Zero-calibration `DynConv` INT8 export (`--quant-scope auto`, `--avx2-safe` 7-bit option) |
 | **Laptop Scroll Adaptation** | `vesuvius-lite lora` | Yes | `1.91 MB` FP16 Conv-LoRA fine-tuning (`~1.15 GB` RAM/VRAM) with lossless weight merge (`5.7e-6` diff) |
@@ -63,7 +64,7 @@ Requires Python 3.10+. Zero PyTorch needed for `run`, `ensemble`, `bench`, `veri
 
 ```bash
 # Recommended zero-PyTorch install (ONNX INT8 inference + S3 OME-Zarr streaming)
-uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.7.0"
+uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.8.0"
 
 # Full local clone (adds PyTorch for local export & Conv-LoRA)
 git clone https://github.com/archie-fox/vesuvius-lite.git && cd vesuvius-lite
@@ -75,9 +76,11 @@ uv sync --extra all
 ### 1. Zero-PyTorch Multi-Scroll Ink Inference & Jump-Safe S3 Streaming (`run`, `ensemble`)
 
 ```bash
-# Single model on a local CT slab (uses SHA-256 verified DynConv INT8 from HF)
+# Single model on a local CT slab (SHA-256 verified DynConv INT8 from HF; native 384px + robust_mad for M6)
 vesuvius-lite run \
-  --model rectina-m4 \
+  --model rectina-m6 \
+  --tile-size 384 \
+  --norm auto \
   --input subvolume_17hw.npy \
   --out pred.png \
   --antiflood
@@ -94,7 +97,8 @@ vesuvius-lite run \
 
 # Multi-model CPU ensemble + automatic forward/reverse chirality mosaic (~708 MB RSS)
 vesuvius-lite ensemble \
-  --models rectina-m4,argus-v3,reader-v4,reader-v3 \
+  --models rectina-m6,rectina-m5,argus-v3,reader-v4 \
+  --norm auto \
   --input subvolume_17hw.npy \
   --out-dir ./ensemble_out \
   --auto-polarity \
@@ -125,7 +129,7 @@ vesuvius-lite run \
 
 ```bash
 vesuvius-lite bench \
-  --models rectina-m4,argus-v3,reader-v3,reader-v4,scribble-pu,ink-9um \
+  --models rectina-m6,rectina-m5,rectina-m4,argus-v3,reader-v3,reader-v4,scribble-pu,ink-9um \
   --bench-dir ./onesheet-bench-pairs \
   --fetch-bench \
   --threads 4 \
@@ -202,15 +206,16 @@ vesuvius-lite gt-audit \
 
 </details>
 
-## What's New in v0.7.0
+## What's New in v0.8.0
 
-- **6th Hub-Ready MIT Reader (`rectina-m4`) + CLI Export Presets (`rectina-m5`, `rectina-m6`)**: Added verified `36.0 MB` `DynConv` INT8 support for `evilaliv3/rectina` (`rectina-m4`: `0.9129` 4-scroll AUC, `r = 0.9993`, `38.7 dB` prob SQNR, `-107` FPs vs FP32 on `20260220213127`), plus 1-command local CLI export (`vesuvius-lite export --preset rectina-m5/m6 --out-dir ...`, `.pth` and `.safetensors` loading) without redistributing `M5/M6` weights ahead of upstream sign-off.
-- **4-Scroll Real-Data Hero Visuals**: Replaced synthetic lead cards with real 4-scroll (`PHerc0841`, `PHerc1447`, `PHerc0306B`, `PHerc0846B`) FP32-vs-`DynConv` plates and real CT-grounded `ink-9um` Static QDQ vs `DynConv` visual proof.
-- **Enhanced `bench` Summary**: Added equal-scroll ROC-AUC alongside AP/SQNR/FP@80% in `bench_summary.md` so all 8 models can be compared directly in 1 command.
+- **Hub-Ready `rectina-m5` & `rectina-m6` (`36.0 MB` Dynamic-Spatial `DynConv` INT8 ONNX)**: Promoted both [`evilaliv3/rectina`](https://huggingface.co/evilaliv3/rectina) checkpoints (`m5/ckpt_040000.pth`, `m6/ckpt_020000.pth`, Copyright (c) 2026 Giovanni Pellerano) to SHA-256 verified hub presets on `archie-fox/vesuvius-lite-onnx` with explicit author permission, bringing the zero-PyTorch hub to **8 MIT 2.5D readers**.
+  - **Dynamic spatial axes** (`['batch', 1, 17, 'height', 'width']`): run natively at `128px` (`~69-79 ms/tile`), `256px` (`~296-301 ms/tile`), or `384px` (`~633-668 ms/tile`, 2T CPU) with bit-exact (`0.0` diff) parity vs static `256px` and exact FP32 inputs to all 64 `InstanceNormalization` nodes.
+  - **`[p1, p99]` `robust_mad` normalization (`--norm robust-mad` / `--norm auto`)**: Added pure-NumPy `normalize_stack_robust_mad` matching `villa` / Rectina M4-M6 training normalization (`rectina-m6` `onesheet-bench-pairs` 4-scroll AUC `0.9256 -> 0.9262`, AP `0.9218 -> 0.9220`, `r = 0.9996`, `32.3 dB` logit / `40.2 dB` prob SQNR; `rectina-m5` AUC `0.9190 -> 0.9193`, `r = 0.9994`, `30.4 dB` logit / `38.5 dB` prob SQNR), plus auto `75%` tile stride default so `--tile-size 128` / `384` never leaves gaps.
+- **Previously in v0.7.0**: Added hub-ready `rectina-m4` (`36.0 MB`, `0.9129` 4-scroll AUC, `-107` FPs vs FP32), real 4-scroll Hero visuals, `.safetensors` export support, and equal-scroll ROC-AUC in `bench_summary.md`.
 
 ## Runtime & Memory Footprint (CPU, Zero PyTorch)
 
-- **2.5D CPU inference (`256x256` tile, Apple M5 Pro)**: `~181 ms/tile` (4T `ink-9um` `DynConv`, vs `329 ms` PyTorch FP32); `~354-390 ms/tile` (2T `rectina-m4` `DynConv`); 4-model ensemble with `--auto-polarity --antiflood` runs in `~1.6-2.0 s` (`~708 MB` peak RSS).
+- **2.5D CPU inference (Apple M5 Pro)**: `~181 ms/tile` (4T `ink-9um` `DynConv`, `256px`, vs `329 ms` PyTorch FP32); `~69-79 ms` (`128px`), `~296-301 ms` (`256px`), `~633-668 ms` (`384px`) on 2T CPU for dynamic-spatial `rectina-m5` / `rectina-m6`; 4-model ensemble with `--auto-polarity --antiflood` runs in `~1.6-2.0 s` (`~708 MB` peak RSS).
 - **ARM64 `bfloat16` guard**: Explicitly blocks PyTorch CPU `bfloat16` autocast (which triggers a ~144x scalar `Conv3d` fallback on ARM64).
 - **Pre-submission helpers (2T CPU)**: `verify` `~3.6-4.5 s` (`< 710 MB` RSS); `gt-audit` `~3.4-4.9 s`; `audit-pred` `~0.5 s` (`< 220 MB` RSS).
 

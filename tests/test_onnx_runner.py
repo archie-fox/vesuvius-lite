@@ -15,6 +15,8 @@ from vesuvius_lite.onnx_runner import (
     export_onnx_fp32,
     inspect_decoder_weight_max,
     load_stack_array,
+    normalize_stack,
+    normalize_stack_robust_mad,
     quantize_onnx_int8_dynconv,
     quantize_onnx_int8_qdq,
     select_nodes_to_exclude,
@@ -286,3 +288,45 @@ def test_dynconv_auto_decoder_fp32_guard(
     enc_ci = [n.name for n in qm.graph.node if n.op_type == "ConvInteger" and "shared_encoder" in n.name]
     assert dec_ci == []
     assert len(enc_ci) > 0
+
+
+def test_normalize_stack_robust_mad_and_dynamic_spatial_dynconv(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path
+) -> None:
+    rng = np.random.default_rng(19)
+    raw = rng.integers(80, 180, size=(5, 32, 32), dtype=np.uint8)
+    raw[0, 0, 0] = 255
+    raw[0, 0, 1] = 0
+    rmad = normalize_stack_robust_mad(raw)
+    assert rmad.dtype == np.float32
+    assert np.all(np.isfinite(rmad))
+    assert abs(float(np.median(rmad))) < 1e-4
+
+    # Scaling invariance between uint8 and uint16 * 256 (65280)
+    raw_u16 = raw.astype(np.uint16) * np.uint16(256)
+    np.testing.assert_allclose(normalize_stack_robust_mad(raw_u16), rmad, atol=1e-5)
+
+    # Constant stack stays finite and zero
+    zeros = np.zeros((5, 16, 16), dtype=np.uint8)
+    assert np.all(normalize_stack_robust_mad(zeros) == 0.0)
+    np.testing.assert_allclose(normalize_stack(raw, mode="robust-mad"), rmad, atol=1e-6)
+    with pytest.raises(ValueError, match="Unsupported normalization mode"):
+        normalize_stack(raw, mode="unknown")
+
+    # Dynamic spatial DynConv INT8 handles multiple tile sizes (16x16 and 32x32)
+    fp32_p = export_onnx_fp32(
+        tiny_model,
+        tmp_path / "tiny_dyn_fp32.onnx",
+        input_depth=5,
+        tile_size=16,
+        dynamic_spatial=True,
+    )
+    i8_p = tmp_path / "tiny_dyn_int8.onnx"
+    quantize_onnx_int8_dynconv(fp32_p, i8_p, quant_scope="auto")
+    runner = ONNXInkRunner(i8_p, threads=2)
+    assert runner.has_dynamic_spatial is True
+    for sz in (16, 32):
+        x = rng.standard_normal((1, 1, 5, sz, sz)).astype(np.float32)
+        y = runner.predict_logits(x)
+        assert y.shape == (1, 1, sz, sz)
+        assert np.all(np.isfinite(y))

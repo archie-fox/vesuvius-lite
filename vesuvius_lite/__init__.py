@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 from .audit import (
     load_array,
@@ -46,6 +46,8 @@ from .hub import (
 )
 from .onnx_runner import (
     apply_antiflood_q75,
+    normalize_stack,
+    normalize_stack_robust_mad,
     normalize_stack_zscore,
     quantize_onnx_int8_dynconv,
     sigmoid,
@@ -82,6 +84,8 @@ __all__ = [
     "list_presets",
     "load_array",
     "load_volume_3d",
+    "normalize_stack",
+    "normalize_stack_robust_mad",
     "normalize_stack_zscore",
     "quantize_onnx_int8_dynconv",
     "resolve_onnx_model",

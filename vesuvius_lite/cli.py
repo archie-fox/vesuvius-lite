@@ -129,6 +129,11 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
     input_depth = int(args.input_depth) if args.input_depth is not None else int((preset_meta or {}).get("input_depth", 17))
     tile_size = int(args.tile_size) if args.tile_size is not None else 256
+    dynamic_spatial = (
+        bool(args.dynamic_spatial)
+        if args.dynamic_spatial is not None
+        else (args.quant_method == "dynconv")
+    )
 
     model = load_public_reader(ckpt_path, input_depth=input_depth)
     fp32_path = export_onnx_fp32(
@@ -137,12 +142,14 @@ def _cmd_export(args: argparse.Namespace) -> int:
         input_depth=input_depth,
         tile_size=tile_size,
         opset_version=args.opset,
+        dynamic_spatial=dynamic_spatial,
     )
     res: dict[str, Any] = {
         "command": "export",
         "checkpoint": str(ckpt_path),
         "input_depth": input_depth,
         "tile_size": tile_size,
+        "dynamic_spatial": dynamic_spatial,
         "out_fp32": str(fp32_path),
         "fp32_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
     }
@@ -235,13 +242,22 @@ def _run_single_model_infer(
         model = load_public_reader(model_path, input_depth=stack.shape[0])
         runner = PyTorchInkRunner(model, device=device, threads=args.threads)
 
+    stride = int(args.stride) if args.stride is not None else max(1, (int(args.tile_size) * 3) // 4)
+    norm_req = str(getattr(args, "norm", "zscore"))
+    if norm_req == "auto":
+        hub_meta = (extra_meta or {}).get("model_hub", {}) if extra_meta else {}
+        norm_mode = str(hub_meta.get("recommended_norm", "zscore"))
+    else:
+        norm_mode = norm_req
+
     prob = predict_stack_2d(
         runner,
         stack,
         tile_size=args.tile_size,
-        stride=args.stride,
+        stride=stride,
         antiflood=args.antiflood,
         antiflood_threshold=args.antiflood_thr,
+        norm=norm_mode,
     )
     if active_mask is not None:
         prob = np.where(active_mask, prob, 0.0).astype(np.float32)
@@ -253,6 +269,9 @@ def _run_single_model_infer(
         "backend": backend,
         "device": "cpu" if backend == "onnx" else device,
         "input_shape": list(stack.shape),
+        "tile_size": int(args.tile_size),
+        "stride": stride,
+        "norm": norm_mode,
         "antiflood": bool(args.antiflood),
         "out": str(out_p),
         "prob_max": round(float(prob.max()), 5),
@@ -276,9 +295,10 @@ def _run_single_model_infer(
             runner,
             rev_stack,
             tile_size=args.tile_size,
-            stride=args.stride,
+            stride=stride,
             antiflood=args.antiflood,
             antiflood_threshold=args.antiflood_thr,
+            norm=norm_mode,
         )
         if active_mask is not None:
             prob_rev = np.where(active_mask, prob_rev, 0.0).astype(np.float32)
@@ -332,6 +352,7 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
     if not model_specs:
         raise ValueError("--models must contain at least one comma-separated model path or preset")
 
+    stride = int(args.stride) if args.stride is not None else max(1, (int(args.tile_size) * 3) // 4)
     stack, stream_info, active_mask = _load_input_stack(args)
     res = run_onnx_ensemble(
         model_specs,
@@ -346,7 +367,8 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
         min_signal=args.min_signal,
         threads=args.threads,
         tile_size=args.tile_size,
-        stride=args.stride,
+        stride=stride,
+        norm=args.norm,
         hf_repo=args.hf_repo,
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
@@ -483,6 +505,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         warmup=args.warmup,
         timing_runs=args.timing_runs,
         verify_sha256=not args.skip_sha256,
+        norm=args.norm,
         hf_repo=args.hf_repo,
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
@@ -855,6 +878,12 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--synthetic-calib", action="store_true", help="Random Gaussian calibration (static-qdq smoke tests).")
     pe.add_argument("--input-depth", type=int, default=17, help="Input Z depth (default: 17).")
     pe.add_argument("--tile-size", type=int, default=256, help="Export tile size (default: 256).")
+    pe.add_argument(
+        "--dynamic-spatial",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Export with dynamic batch/height/width axes (default: enabled for dynconv so 128/256/384px tiles all run natively).",
+    )
     pe.add_argument("--opset", type=int, default=18, help="ONNX opset version (default: 18).")
     pe.add_argument(
         "--quant-scope",
@@ -873,7 +902,13 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
     pi.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
     pi.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
-    pi.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    pi.add_argument("--stride", type=int, default=None, help="Tile stride (default: 75%% of tile-size, e.g. 192 for 256px).")
+    pi.add_argument(
+        "--norm",
+        choices=("zscore", "robust-mad", "auto"),
+        default="zscore",
+        help="Per-tile CT normalization: zscore (default), robust-mad ([p1, p99] villa/Rectina rule), or auto.",
+    )
     _add_antiflood_args(pi)
 
     # run (zero-PyTorch 1-command pre-quantized ONNX hub runner)
@@ -881,14 +916,20 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument(
         "--model",
         required=True,
-        help="Hub preset (rectina-m4, argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um), local-export preset (rectina-m5, rectina-m6 with --local-dir), or local .onnx path.",
+        help="Hub preset (rectina-m6, rectina-m5, rectina-m4, argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um) or local .onnx path.",
     )
     _add_input_and_stream_args(pr, include_direction=True)
     pr.add_argument("--out", required=True, help="Output 2D probability map (.npy, .png, or .tif).")
     pr.add_argument("--out-rev", default=None, help="Optional reversed-Z probability map for chiral-check.")
     pr.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
-    pr.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
-    pr.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    pr.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256; rectina-m5/m6 also support native 128/384).")
+    pr.add_argument("--stride", type=int, default=None, help="Tile stride (default: 75%% of tile-size, e.g. 192 for 256px).")
+    pr.add_argument(
+        "--norm",
+        choices=("zscore", "robust-mad", "auto"),
+        default="zscore",
+        help="Per-tile CT normalization: zscore (default), robust-mad ([p1, p99] villa/Rectina rule), or auto (uses preset recommendation).",
+    )
     _add_antiflood_args(pr)
     _add_hub_args(pr)
 
@@ -897,7 +938,7 @@ def build_parser() -> argparse.ArgumentParser:
     pens.add_argument(
         "--models",
         required=True,
-        help="Comma-separated .onnx paths or preset names (e.g. argus-v3,reader-v3,reader-v4,scribble-pu).",
+        help="Comma-separated .onnx paths or preset names (e.g. rectina-m6,rectina-m5,argus-v3,reader-v4).",
     )
     _add_input_and_stream_args(pens, include_direction=False)
     pens.add_argument("--out-dir", required=True, help="Output directory for maps, mosaic PNG, and run_record.json.")
@@ -908,7 +949,13 @@ def build_parser() -> argparse.ArgumentParser:
     pens.add_argument("--min-signal", type=float, default=0.05, help="Min p995 signal for polarity pass (default: 0.05).")
     pens.add_argument("--threads", type=int, default=4, help="CPU thread cap (default: 4).")
     pens.add_argument("--tile-size", type=int, default=256, help="Tile size (default: 256).")
-    pens.add_argument("--stride", type=int, default=192, help="Tile stride (default: 192).")
+    pens.add_argument("--stride", type=int, default=None, help="Tile stride (default: 75%% of tile-size, e.g. 192 for 256px).")
+    pens.add_argument(
+        "--norm",
+        choices=("zscore", "robust-mad", "auto"),
+        default="zscore",
+        help="Per-tile CT normalization: zscore (default), robust-mad ([p1, p99] villa/Rectina rule), or auto (per-model recommendation).",
+    )
     _add_antiflood_args(pens)
     _add_hub_args(pens)
 
@@ -956,6 +1003,12 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--warmup", type=int, default=1, help="Warmup forward passes before latency timing (default: 1).")
     pb.add_argument("--timing-runs", type=int, default=3, help="Timed forward passes for median ms/tile (default: 3).")
     pb.add_argument("--skip-sha256", action="store_true", help="Skip SHA-256 verification of benchmark chips.")
+    pb.add_argument(
+        "--norm",
+        choices=("zscore", "robust-mad", "auto"),
+        default="zscore",
+        help="Per-tile CT normalization: zscore (default, matches onesheet-bench-pairs protocol), robust-mad, or auto.",
+    )
     _add_hub_args(pb)
 
     # verify (one-command First Letters $50K candidate verification card)

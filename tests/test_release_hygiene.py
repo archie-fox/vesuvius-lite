@@ -17,18 +17,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_consistency_across_package_and_pyproject() -> None:
-    assert vesuvius_lite.__version__ == "0.7.0"
+    assert vesuvius_lite.__version__ == "0.8.0"
     assert VERIFY_VERSION == vesuvius_lite.__version__
     assert AUDIT_PRED_VERSION == vesuvius_lite.__version__
 
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.7.0"' in pyproject
+    assert 'version = "0.8.0"' in pyproject
 
     for py_file in (REPO_ROOT / "vesuvius_lite").glob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         assert '"0.4.0"' not in text, f"Stale hardcoded 0.4.0 in {py_file.name}"
         assert '"0.5.0"' not in text, f"Stale hardcoded 0.5.0 in {py_file.name}"
         assert '"0.6.0"' not in text, f"Stale hardcoded 0.6.0 in {py_file.name}"
+        assert '"0.7.0"' not in text, f"Stale hardcoded 0.7.0 in {py_file.name}"
         assert "vesuvius-lite/0.4.0" not in text, f"Stale User-Agent 0.4.0 in {py_file.name}"
 
 

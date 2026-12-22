@@ -9,6 +9,7 @@ Note on PyTorch CPU bfloat16:
 
 from __future__ import annotations
 
+import math
 import warnings
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -23,6 +24,54 @@ def normalize_stack_zscore(stack_dhw: np.ndarray) -> np.ndarray:
     mean = float(x.mean())
     std = float(x.std())
     return (x - mean) / max(std, 1e-6)
+
+
+def normalize_stack_robust_mad(
+    stack_dhw: np.ndarray,
+    *,
+    percentile_lower: float = 1.0,
+    percentile_upper: float = 99.0,
+    eps: float = 1e-6,
+) -> np.ndarray:
+    """Per-tile [p1, p99] clipped median/MAD normalization matching villa / Rectina M4-M6."""
+    arr = np.asarray(stack_dhw)
+    if arr.size == 0:
+        return arr.astype(np.float32)
+    if arr.dtype == np.uint8:
+        x = arr.astype(np.float64) / 255.0
+    elif arr.dtype == np.uint16:
+        x = arr.astype(np.float64) / 65280.0
+    else:
+        x = arr.astype(np.float64, copy=False)
+
+    deviation = float(np.std(x))
+    low, high = np.percentile(x, [float(percentile_lower), float(percentile_upper)])
+    clipped = np.clip(x, float(low), float(high))
+    center = float(np.percentile(clipped, 50.0))
+    mad = float(np.percentile(np.abs(clipped - center), 50.0))
+
+    scale = 1.4826 * mad
+    if not (math.isfinite(scale) and scale >= eps):
+        if math.isfinite(deviation) and abs(deviation) >= eps:
+            scale = abs(deviation)
+        elif math.isfinite(float(high - low)) and abs(float(high - low)) / 2.0 >= eps:
+            scale = abs(float(high - low)) / 2.0
+        else:
+            scale = 1.0
+
+    out = (clipped - center) / scale
+    out = np.where(np.isfinite(out), out, 0.0)
+    return out.astype(np.float32, copy=False)
+
+
+def normalize_stack(stack_dhw: np.ndarray, mode: str = "zscore") -> np.ndarray:
+    """Normalize a CT stack using 'zscore' or 'robust_mad' ('robust-mad')."""
+    key = mode.strip().lower().replace("-", "_")
+    if key == "zscore":
+        return normalize_stack_zscore(stack_dhw)
+    if key == "robust_mad":
+        return normalize_stack_robust_mad(stack_dhw)
+    raise ValueError(f"Unsupported normalization mode: {mode!r} (expected 'zscore' or 'robust_mad')")
 
 
 def sigmoid(x: np.ndarray) -> np.ndarray:
@@ -532,6 +581,13 @@ class ONNXInkRunner:
         self.expected_input_depth: int | None = (
             int(in_shape[2]) if len(in_shape) >= 3 and isinstance(in_shape[2], int) else None
         )
+        self.expected_tile_hw: tuple[int | None, int | None] = (
+            (
+                int(in_shape[3]) if len(in_shape) >= 4 and isinstance(in_shape[3], int) else None,
+                int(in_shape[4]) if len(in_shape) >= 5 and isinstance(in_shape[4], int) else None,
+            )
+        )
+        self.has_dynamic_spatial: bool = self.expected_tile_hw[0] is None and self.expected_tile_hw[1] is None
 
     def predict_logits(self, x_b1dhw: np.ndarray) -> np.ndarray:
         x = np.ascontiguousarray(x_b1dhw, dtype=np.float32)
@@ -610,6 +666,7 @@ def tiled_predict_2d(
     tile_size: int = 256,
     stride: int = 192,
     input_depth: int | None = None,
+    norm: str = "zscore",
 ) -> np.ndarray:
     """Overlap-blended tiled streaming inference with Hann window to cap peak RAM."""
     if stack_dhw.ndim != 3:
@@ -643,7 +700,7 @@ def tiled_predict_2d(
                 pad = np.zeros((depth, tile_size, tile_size), dtype=tile.dtype)
                 pad[:, :th, :tw] = tile
                 tile = pad
-            x_norm = normalize_stack_zscore(tile)[None, None, :, :, :]
+            x_norm = normalize_stack(tile, mode=norm)[None, None, :, :, :]
             pred = predict_fn(x_norm)[0, 0, :th, :tw]
             ww = win[:th, :tw]
             acc[y0 : y0 + th, x0 : x0 + tw] += pred * ww
@@ -661,6 +718,7 @@ def predict_stack_2d(
     antiflood: bool = False,
     antiflood_threshold: float = -2.0,
     return_logits: bool = False,
+    norm: str = "zscore",
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Run tiled 2D inference on a (D, H, W) stack with optional AF_Q75 antiflood.
 
@@ -677,6 +735,7 @@ def predict_stack_2d(
             tile_size=tile_size,
             stride=stride,
             input_depth=st.shape[0],
+            norm=norm,
         )
         if antiflood:
             logits = apply_antiflood_q75(logits, threshold=antiflood_threshold)
@@ -689,4 +748,5 @@ def predict_stack_2d(
         tile_size=tile_size,
         stride=stride,
         input_depth=st.shape[0],
+        norm=norm,
     )

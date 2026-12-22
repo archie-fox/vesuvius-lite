@@ -109,10 +109,12 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.7.0"
+    assert proc.stdout.strip() == "0.8.0"
 
 
-def test_rectina_m4_m5_m6_presets_and_local_only_guard(tiny_model, tmp_path: Path) -> None:
+def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
+    tiny_model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Canonicalization & aliases
     assert canonical_preset_name("rectina-m4") == "rectina-m4"
     assert canonical_preset_name("rectina_m4") == "rectina-m4"
@@ -120,26 +122,49 @@ def test_rectina_m4_m5_m6_presets_and_local_only_guard(tiny_model, tmp_path: Pat
     assert canonical_preset_name("rectina_m5") == "rectina-m5"
     assert canonical_preset_name("M6") == "rectina-m6"
 
-    # Hub-hosted vs local-export separation (respects upstream author for M5/M6)
+    # All 8 presets (including rectina-m4/m5/m6) are hub-hosted in v0.8.0
     hub_only = set(list_presets(hub_only=True))
     all_presets = set(list_presets(hub_only=False))
-    assert "rectina-m4" in hub_only
-    assert "rectina-m5" not in hub_only
-    assert "rectina-m6" not in hub_only
-    assert {"rectina-m4", "rectina-m5", "rectina-m6"}.issubset(all_presets)
+    assert hub_only == all_presets
+    assert {"rectina-m4", "rectina-m5", "rectina-m6"}.issubset(hub_only)
 
-    _, spec_m4 = get_preset_spec("rectina-m4")
-    assert spec_m4["upstream_repo"] == "evilaliv3/rectina"
-    assert spec_m4["hub_hosted"] is True
-    assert len(spec_m4["sha256"]) == 64
+    for pname, tile_sz, is_dyn in (
+        ("rectina-m4", 256, False),
+        ("rectina-m5", 128, True),
+        ("rectina-m6", 384, True),
+    ):
+        _, spec = get_preset_spec(pname)
+        assert spec["upstream_repo"] == "evilaliv3/rectina"
+        assert spec["author"] == "Giovanni Pellerano"
+        assert spec["license"] == "MIT"
+        assert spec["hub_hosted"] is True
+        assert spec["recommended_tile_size"] == tile_sz
+        assert spec["recommended_norm"] == "robust_mad"
+        assert len(spec["sha256"]) == 64
+        assert len(spec["upstream_commit"]) == 40
+        if is_dyn:
+            assert spec["dynamic_spatial"] is True
+            assert len(spec["upstream_sha256"]) == 64
 
-    # Calling resolve_onnx_model on rectina-m5/m6 without local_dir gives clear export instructions
+    # Local-only guard remains active for any preset marked hub_hosted=False
+    monkeypatch.setitem(
+        ONNX_HUB_PRESETS,
+        "local-demo",
+        {
+            "filename": "local-demo-int8.onnx",
+            "sha256": None,
+            "upstream_repo": "example/demo",
+            "upstream_file": "demo.pth",
+            "license": "MIT",
+            "input_depth": 17,
+            "hub_hosted": False,
+        },
+    )
+    assert "local-demo" not in list_presets(hub_only=True)
     with pytest.raises(FileNotFoundError, match="local-export preset"):
-        resolve_onnx_model("rectina-m6", cache_dir=tmp_path / "empty_cache")
-    with pytest.raises(FileNotFoundError, match="vesuvius-lite export --preset rectina-m5"):
-        resolve_onnx_model("rectina-m5", cache_dir=tmp_path / "empty_cache")
+        resolve_onnx_model("local-demo", cache_dir=tmp_path / "empty_cache")
 
-    # Resolving rectina-m5 / rectina-m6 via --local-dir works seamlessly offline
+    # Resolving rectina-m5 / rectina-m6 via --local-dir works seamlessly offline and exposes metadata
     local_exports = tmp_path / "local_exports"
     local_exports.mkdir()
     export_onnx_fp32(
@@ -147,9 +172,13 @@ def test_rectina_m4_m5_m6_presets_and_local_only_guard(tiny_model, tmp_path: Pat
         local_exports / ONNX_HUB_PRESETS["rectina-m6"]["filename"],
         input_depth=5,
         tile_size=16,
+        dynamic_spatial=True,
     )
     resolved_path, meta = resolve_onnx_model("rectina-m6", local_dir=local_exports)
     assert resolved_path.is_file()
     assert meta["name"] == "rectina-m6"
     assert meta["source"] == "local_dir"
     assert meta["upstream_repo"] == "evilaliv3/rectina"
+    assert meta["recommended_norm"] == "robust_mad"
+    assert meta["recommended_tile_size"] == 384
+    assert meta["dynamic_spatial"] is True
