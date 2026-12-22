@@ -58,6 +58,42 @@ ONNX_HUB_PRESETS: dict[str, dict[str, Any]] = {
         "upstream_file": "step-075000.pth",
         "license": "MIT",
         "input_depth": 17,
+        "recommended_tile_size": 256,
+        "hub_hosted": True,
+    },
+    "rectina-m4": {
+        "filename": "rectina-m4-int8.onnx",
+        "sha256": "b08b655eec5628d54b1b6c173fc4b0bc98c202bf3a981449a5e693fe5464784e",
+        "upstream_repo": "evilaliv3/rectina",
+        "upstream_file": "m4/ckpt_020000.pth",
+        "upstream_commit": "0c38f5db42b8b25838eaf62d256a66b8e10a821c",
+        "author": "Giovanni Pellerano",
+        "license": "MIT",
+        "input_depth": 17,
+        "recommended_tile_size": 256,
+        "hub_hosted": True,
+    },
+    "rectina-m5": {
+        "filename": "rectina-m5-int8.onnx",
+        "sha256": None,
+        "upstream_repo": "evilaliv3/rectina",
+        "upstream_file": "m5/ckpt_040000.pth",
+        "author": "Giovanni Pellerano",
+        "license": "MIT",
+        "input_depth": 17,
+        "recommended_tile_size": 128,
+        "hub_hosted": False,
+    },
+    "rectina-m6": {
+        "filename": "rectina-m6-int8.onnx",
+        "sha256": None,
+        "upstream_repo": "evilaliv3/rectina",
+        "upstream_file": "m6/ckpt_020000.pth",
+        "author": "Giovanni Pellerano",
+        "license": "MIT",
+        "input_depth": 17,
+        "recommended_tile_size": 384,
+        "hub_hosted": False,
     },
 }
 
@@ -67,6 +103,12 @@ _PRESET_ALIASES = {
     "reader_v3": "reader-v3",
     "reader_v4": "reader-v4",
     "scribble_pu": "scribble-pu",
+    "rectina_m4": "rectina-m4",
+    "rectina_m5": "rectina-m5",
+    "rectina_m6": "rectina-m6",
+    "m4": "rectina-m4",
+    "m5": "rectina-m5",
+    "m6": "rectina-m6",
 }
 
 
@@ -74,6 +116,60 @@ def canonical_preset_name(name: str) -> str | None:
     key = name.strip().lower()
     key = _PRESET_ALIASES.get(key, key)
     return key if key in ONNX_HUB_PRESETS else None
+
+
+def get_preset_spec(name: str) -> tuple[str, dict[str, Any]]:
+    """Return `(canonical_name, preset_dict)` or raise `ValueError` for unknown presets."""
+    canon = canonical_preset_name(name)
+    if canon is None:
+        valid = ", ".join(sorted(ONNX_HUB_PRESETS))
+        raise ValueError(f"Unknown preset {name!r}. Valid presets: {valid}")
+    return canon, dict(ONNX_HUB_PRESETS[canon])
+
+
+def list_presets(*, hub_only: bool = False) -> list[str]:
+    """Return sorted canonical preset names (optionally filtered to hub-hosted exports)."""
+    return sorted(
+        k for k, v in ONNX_HUB_PRESETS.items() if (not hub_only or v.get("hub_hosted", True))
+    )
+
+
+def download_upstream_checkpoint(
+    preset_name: str,
+    *,
+    cache_dir: str | Path | None = None,
+    base_url: str | None = None,
+    timeout: float = 300.0,
+) -> tuple[Path, dict[str, Any]]:
+    """Download an upstream public MIT `.pth` checkpoint via stdlib urllib for local ONNX export."""
+    canon, entry = get_preset_spec(preset_name)
+    repo = str(entry["upstream_repo"])
+    rel_file = str(entry["upstream_file"])
+    rev = str(entry.get("upstream_commit", "main"))
+
+    cdir = Path(cache_dir) if cache_dir is not None else (default_cache_dir().parent / "checkpoints")
+    dest = cdir / repo.replace("/", "__") / rel_file
+    if dest.is_file():
+        return dest, {
+            "preset": canon,
+            "source": "cache",
+            "upstream_repo": repo,
+            "upstream_file": rel_file,
+            "path": str(dest),
+        }
+
+    root_url = (base_url or f"https://huggingface.co/{repo}/resolve/{rev}").rstrip("/")
+    url = f"{root_url}/{rel_file}"
+    nbytes = _download_atomic(url, dest, timeout=timeout)
+    return dest, {
+        "preset": canon,
+        "source": "download",
+        "upstream_repo": repo,
+        "upstream_file": rel_file,
+        "url": url,
+        "bytes_downloaded": nbytes,
+        "path": str(dest),
+    }
 
 
 def default_cache_dir() -> Path:
@@ -175,6 +271,16 @@ def resolve_onnx_model(
                 "upstream_repo": entry["upstream_repo"],
                 "license": entry["license"],
             }
+
+    if not entry.get("hub_hosted", True) and base_url is None and hf_repo == DEFAULT_HF_REPO:
+        raise FileNotFoundError(
+            f"Preset {preset!r} is a local-export preset (upstream weights from "
+            f"{entry['upstream_repo']}/{entry['upstream_file']} are not redistributed on {DEFAULT_HF_REPO} "
+            f"without upstream sign-off). Export locally with:\n"
+            f"  vesuvius-lite export --preset {preset} --checkpoint <path/to/{Path(entry['upstream_file']).name}> "
+            f"--out-dir ./exports\n"
+            f"Then pass `--local-dir ./exports` or the exported `.onnx` path directly."
+        )
 
     root_url = (base_url or f"https://huggingface.co/{hf_repo}/resolve/main").rstrip("/")
     url = f"{root_url}/{filename}"

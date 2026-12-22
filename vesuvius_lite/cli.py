@@ -86,6 +86,7 @@ def _load_input_stack(
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
+    from .hub import download_upstream_checkpoint, get_preset_spec
     from .model import load_public_reader
     from .onnx_runner import (
         export_onnx_fp32,
@@ -95,26 +96,71 @@ def _cmd_export(args: argparse.Namespace) -> int:
         quantize_onnx_int8_qdq,
     )
 
-    model = load_public_reader(args.checkpoint, input_depth=args.input_depth)
+    preset_canon: str | None = None
+    preset_meta: dict[str, Any] | None = None
+    if args.preset:
+        preset_canon, preset_meta = get_preset_spec(args.preset)
+
+    ckpt_path: Path | None = Path(args.checkpoint) if args.checkpoint else None
+    fetch_meta: dict[str, Any] | None = None
+    if ckpt_path is None:
+        if preset_canon is not None and args.fetch_upstream:
+            ckpt_path, fetch_meta = download_upstream_checkpoint(
+                preset_canon,
+                cache_dir=args.cache_dir,
+                base_url=args.upstream_base_url,
+            )
+        else:
+            raise ValueError(
+                "Missing checkpoint: pass --checkpoint <path.pth>, or pass --preset <name> --fetch-upstream."
+            )
+
+    out_fp32 = args.out_fp32
+    out_int8 = args.out_int8
+    if args.out_dir:
+        out_root = Path(args.out_dir)
+        stem = preset_canon or ckpt_path.stem
+        if not out_fp32:
+            out_fp32 = str(out_root / f"{stem}-fp32.onnx")
+        if not out_int8:
+            out_int8 = str(out_root / f"{stem}-int8.onnx")
+    if not out_fp32:
+        raise ValueError("Provide --out-fp32 <path.onnx> or --out-dir <dir>.")
+
+    input_depth = int(args.input_depth) if args.input_depth is not None else int((preset_meta or {}).get("input_depth", 17))
+    tile_size = int(args.tile_size) if args.tile_size is not None else 256
+
+    model = load_public_reader(ckpt_path, input_depth=input_depth)
     fp32_path = export_onnx_fp32(
         model,
-        args.out_fp32,
-        input_depth=args.input_depth,
-        tile_size=args.tile_size,
+        out_fp32,
+        input_depth=input_depth,
+        tile_size=tile_size,
         opset_version=args.opset,
     )
     res: dict[str, Any] = {
         "command": "export",
-        "checkpoint": str(args.checkpoint),
+        "checkpoint": str(ckpt_path),
+        "input_depth": input_depth,
+        "tile_size": tile_size,
         "out_fp32": str(fp32_path),
         "fp32_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
     }
+    if preset_canon is not None and preset_meta is not None:
+        res["preset"] = preset_canon
+        res["upstream_repo"] = preset_meta["upstream_repo"]
+        res["upstream_file"] = preset_meta["upstream_file"]
+        res["hub_hosted"] = bool(preset_meta.get("hub_hosted", True))
+        if "recommended_tile_size" in preset_meta:
+            res["recommended_tile_size"] = preset_meta["recommended_tile_size"]
+    if fetch_meta is not None:
+        res["upstream_fetch"] = fetch_meta
 
-    if args.out_int8:
+    if out_int8:
         if args.quant_method == "dynconv":
             qinfo = quantize_onnx_int8_dynconv(
                 fp32_path,
-                args.out_int8,
+                out_int8,
                 quant_scope=args.quant_scope,
                 avx2_safe=args.avx2_safe,
             )
@@ -124,9 +170,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
                 files = sorted(glob.glob(str(Path(args.calib_dir) / "*.np*")))[: args.calib_limit]
                 for f in files:
                     st = load_stack_array(f)
-                    st = st[:, : args.tile_size, : args.tile_size]
-                    if st.shape[1] < args.tile_size or st.shape[2] < args.tile_size:
-                        pad = np.zeros((st.shape[0], args.tile_size, args.tile_size), dtype=st.dtype)
+                    st = st[:, :tile_size, :tile_size]
+                    if st.shape[1] < tile_size or st.shape[2] < tile_size:
+                        pad = np.zeros((st.shape[0], tile_size, tile_size), dtype=st.dtype)
                         pad[:, : st.shape[1], : st.shape[2]] = st
                         st = pad
                     calib_tiles.append(normalize_stack_zscore(st)[None, None])
@@ -134,9 +180,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
                 rng = np.random.default_rng(0)
                 for _ in range(args.calib_limit):
                     calib_tiles.append(
-                        rng.standard_normal(
-                            (1, 1, args.input_depth, args.tile_size, args.tile_size)
-                        ).astype(np.float32)
+                        rng.standard_normal((1, 1, input_depth, tile_size, tile_size)).astype(np.float32)
                     )
             else:
                 raise ValueError(
@@ -145,12 +189,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
             qinfo = quantize_onnx_int8_qdq(
                 fp32_path,
-                args.out_int8,
+                out_int8,
                 calib_tiles,
                 quant_scope=args.quant_scope,
             )
 
-        int8_p = Path(args.out_int8)
+        int8_p = Path(out_int8)
         res["out_int8"] = str(int8_p)
         res["int8_mb"] = round(int8_p.stat().st_size / (1024 * 1024), 2)
         res["quant_method"] = qinfo["quant_method"]
@@ -771,16 +815,29 @@ def _add_audit_pred_args(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="vesuvius-lite",
-        description="Fast CPU/MPS inference, S3 OME-Zarr streaming, INT8 ensembling, verification cards, GT audits, and Conv-LoRA.",
+        description="Zero-PyTorch multi-scroll CPU ink engine (DynConv INT8 ONNX across Rectina M4-M6, Argus V3, Reader V3/V4, ScribblePU, ink-9um), S3 OME-Zarr streaming, Conv-LoRA, and 3D pre-submission checks.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     sub = p.add_subparsers(dest="command", required=True)
 
     # export
-    pe = sub.add_parser("export", help="Export a public MIT .pth checkpoint to FP32 / INT8 ONNX.")
-    pe.add_argument("--checkpoint", required=True, help="Path to public MIT .pth checkpoint.")
-    pe.add_argument("--out-fp32", required=True, help="Output FP32 .onnx path.")
+    pe = sub.add_parser("export", help="Export a public MIT .pth/.safetensors checkpoint (incl. rectina-m4/m5/m6) to FP32 / DynConv INT8 ONNX.")
+    pe.add_argument(
+        "--preset",
+        default=None,
+        help="Optional model preset (rectina-m4, rectina-m5, rectina-m6, argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um).",
+    )
+    pe.add_argument("--checkpoint", default=None, help="Path to public MIT .pth or .safetensors checkpoint.")
+    pe.add_argument(
+        "--fetch-upstream",
+        action="store_true",
+        help="When --preset is set and --checkpoint is omitted, download the upstream MIT checkpoint via urllib.",
+    )
+    pe.add_argument("--cache-dir", default=None, help="Cache directory for --fetch-upstream downloads.")
+    pe.add_argument("--upstream-base-url", default=None, help="Optional base URL override for --fetch-upstream.")
+    pe.add_argument("--out-dir", default=None, help="Output directory to auto-write <preset>-fp32.onnx and <preset>-int8.onnx.")
+    pe.add_argument("--out-fp32", default=None, help="Output FP32 .onnx path.")
     pe.add_argument("--out-int8", default=None, help="Optional output INT8 .onnx path.")
     pe.add_argument(
         "--quant-method",
@@ -824,7 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument(
         "--model",
         required=True,
-        help="Preset name (argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um) or local .onnx path.",
+        help="Hub preset (rectina-m4, argus-v3, reader-v3, reader-v4, scribble-pu, ink-9um), local-export preset (rectina-m5, rectina-m6 with --local-dir), or local .onnx path.",
     )
     _add_input_and_stream_args(pr, include_direction=True)
     pr.add_argument("--out", required=True, help="Output 2D probability map (.npy, .png, or .tif).")

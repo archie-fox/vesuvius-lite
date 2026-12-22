@@ -2,6 +2,7 @@
 
 Drop-in compatible (strict=True) with public MIT checkpoints sharing the
 scrollprize/ink_9um Local3DStem2DUNet architecture (34.55M unique parameters):
+  - Rectina M4/M5/M6 (evilaliv3/rectina, m4/m5/m6 checkpoints)
   - Reader V3   (domenicor046/reader-v3, reader-v3.pth)
   - Reader V4   (domenicor046/reader-v4, reader-v4.pth)
   - Argus V3    (ruiconte/argus-v3, argus-v3.pth)
@@ -53,6 +54,33 @@ PUBLIC_MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "license": "MIT",
         "input_depth": 17,
         "stem_channels": 16,
+    },
+    "rectina-m4": {
+        "repo": "evilaliv3/rectina",
+        "filename": "m4/ckpt_020000.pth",
+        "license": "MIT",
+        "author": "Giovanni Pellerano",
+        "input_depth": 17,
+        "stem_channels": 16,
+        "recommended_tile_size": 256,
+    },
+    "rectina-m5": {
+        "repo": "evilaliv3/rectina",
+        "filename": "m5/ckpt_040000.pth",
+        "license": "MIT",
+        "author": "Giovanni Pellerano",
+        "input_depth": 17,
+        "stem_channels": 16,
+        "recommended_tile_size": 128,
+    },
+    "rectina-m6": {
+        "repo": "evilaliv3/rectina",
+        "filename": "m6/ckpt_020000.pth",
+        "license": "MIT",
+        "author": "Giovanni Pellerano",
+        "input_depth": 17,
+        "stem_channels": 16,
+        "recommended_tile_size": 384,
     },
 }
 
@@ -409,9 +437,19 @@ def load_public_reader(
     stem_channels: int = 16,
     strict: bool = True,
 ) -> Local3DStem2DUNet:
-    """Load any public MIT ink_9um checkpoint (Reader V3/V4, Argus V3, ScribblePU, ink_9um)."""
-    ck = torch.load(Path(ckpt_path), map_location="cpu", weights_only=False)
-    sd = ck.get("model", ck.get("state_dict", ck)) if isinstance(ck, dict) else ck
+    """Load any public MIT ink_9um checkpoint (Rectina M4/M5/M6, Reader V3/V4, Argus V3, ScribblePU, ink_9um)."""
+    p = Path(ckpt_path)
+    if p.suffix.lower() == ".safetensors":
+        try:
+            from safetensors.torch import load_file
+        except ImportError as exc:
+            raise ImportError(
+                "Loading .safetensors checkpoints requires `safetensors` (`uv pip install safetensors`)."
+            ) from exc
+        sd = load_file(str(p), device="cpu")
+    else:
+        ck = torch.load(p, map_location="cpu", weights_only=False)
+        sd = ck.get("model", ck.get("state_dict", ck)) if isinstance(ck, dict) else ck
     model = Local3DStem2DUNet(input_depth=input_depth, stem_channels=stem_channels)
     model.load_state_dict(sd, strict=strict)
     model.eval()

@@ -17,13 +17,25 @@ from vesuvius_lite.model import (
 )
 
 
-def test_registry_contains_five_mit_models() -> None:
-    expected = {"reader-v3", "reader-v4", "argus-v3", "scribble-pu", "ink_9um"}
+def test_registry_contains_eight_mit_models() -> None:
+    expected = {
+        "reader-v3",
+        "reader-v4",
+        "argus-v3",
+        "scribble-pu",
+        "ink_9um",
+        "rectina-m4",
+        "rectina-m5",
+        "rectina-m6",
+    }
     assert set(PUBLIC_MODEL_REGISTRY.keys()) == expected
     for meta in PUBLIC_MODEL_REGISTRY.values():
         assert meta["license"] == "MIT"
         assert meta["input_depth"] == 17
         assert meta["stem_channels"] == 16
+    assert PUBLIC_MODEL_REGISTRY["rectina-m4"]["repo"] == "evilaliv3/rectina"
+    assert PUBLIC_MODEL_REGISTRY["rectina-m5"]["recommended_tile_size"] == 128
+    assert PUBLIC_MODEL_REGISTRY["rectina-m6"]["recommended_tile_size"] == 384
 
 
 def test_full_architecture_param_count_matches_ink_9um() -> None:

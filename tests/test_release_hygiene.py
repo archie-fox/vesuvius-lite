@@ -17,17 +17,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_consistency_across_package_and_pyproject() -> None:
-    assert vesuvius_lite.__version__ == "0.6.0"
+    assert vesuvius_lite.__version__ == "0.7.0"
     assert VERIFY_VERSION == vesuvius_lite.__version__
     assert AUDIT_PRED_VERSION == vesuvius_lite.__version__
 
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.6.0"' in pyproject
+    assert 'version = "0.7.0"' in pyproject
 
     for py_file in (REPO_ROOT / "vesuvius_lite").glob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         assert '"0.4.0"' not in text, f"Stale hardcoded 0.4.0 in {py_file.name}"
         assert '"0.5.0"' not in text, f"Stale hardcoded 0.5.0 in {py_file.name}"
+        assert '"0.6.0"' not in text, f"Stale hardcoded 0.6.0 in {py_file.name}"
         assert "vesuvius-lite/0.4.0" not in text, f"Stale User-Agent 0.4.0 in {py_file.name}"
 
 
@@ -61,8 +62,9 @@ def test_readme_assets_exist_and_are_valid_pngs() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     referenced = re.findall(r"!\[[^\]]*\]\((assets/[^)]+\.png)\)", readme)
     assert len(referenced) >= 4
-    assert "assets/audit_pred_pass_showcase.png" in referenced
-    assert "assets/audit_pred_fail_showcase.png" in referenced
+    # Hero #1 and #2 must be real multi-scroll ink plates (never synthetic audit fixtures!)
+    assert referenced[0] == "assets/hero_4scroll_dynconv_real.png"
+    assert referenced[1] == "assets/hero_ink9um_static_vs_dynconv_real.png"
     assert "assets/verify_card_pherc0841.png" in referenced
     assert "assets/gt_audit_pherc0814.png" in referenced
 
@@ -74,7 +76,7 @@ def test_readme_assets_exist_and_are_valid_pngs() -> None:
         with Image.open(p) as im:
             assert im.mode == "RGB"
             assert im.size[0] >= 500 and im.size[1] >= 300
-    assert total_bytes < 1024 * 1024  # Keep repository assets lightweight (< 1 MB total)
+    assert total_bytes < 3 * 1024 * 1024  # Keep repository assets lightweight (< 3 MB total)
 
 
 def test_zero_private_leak_guard_across_repo() -> None:

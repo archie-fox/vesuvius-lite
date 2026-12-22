@@ -344,13 +344,14 @@ def format_bench_summary_markdown(report: dict[str, Any]) -> str:
         ),
         "",
         (
-            "| Model | Size (MB) | Median ms/tile | Equal-Scroll AP | AP Delta vs FP32 | "
+            "| Model | Size (MB) | Median ms/tile | Equal-Scroll AUC | Equal-Scroll AP | AP Delta vs FP32 | "
             "Worst-Chip AP Delta | Mean Pearson `r` | Mean SQNR (dB) | Focus FP@80%rec (Delta) |"
         ),
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
     for m in report.get("models", []):
+        auc_s = f"{m['int8_eq_auc']:.5f}"
         ap_s = f"{m['int8_eq_ap']:.5f}"
         d_ap = f"{m['eq_ap_delta']:+.5f}" if m.get("eq_ap_delta") is not None else "n/a"
         w_ap = f"{m['worst_ap_delta']:+.5f}" if m.get("worst_ap_delta") is not None else "n/a"
@@ -365,7 +366,7 @@ def format_bench_summary_markdown(report: dict[str, Any]) -> str:
             fp_s = "n/a"
         lines.append(
             f"| `{m['name']}` | {m['size_mb']:.2f} | {m['median_ms_per_tile']:.1f} | "
-            f"{ap_s} | {d_ap} | {w_ap} | {r_s} | {sq_s} | {fp_s} |"
+            f"{auc_s} | {ap_s} | {d_ap} | {w_ap} | {r_s} | {sq_s} | {fp_s} |"
         )
     lines.append("")
     return "\n".join(lines)

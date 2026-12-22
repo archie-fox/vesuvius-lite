@@ -154,7 +154,35 @@ def test_bench_end_to_end_synthetic_onesheet_dir_and_outputs(
     assert md_path.is_file()
     md_text = md_path.read_text(encoding="utf-8")
     assert "| `argus-v3` |" in md_text
+    assert "Equal-Scroll AUC" in md_text
     assert "Mean SQNR (dB)" in md_text
+
+
+def test_bench_rectina_preset_via_local_dir_without_fp32_ref(
+    tiny_model, tmp_path: Path
+) -> None:
+    local_dir = tmp_path / "rectina_exports"
+    local_dir.mkdir()
+    onnx_p = export_onnx_fp32(tiny_model, local_dir / "rectina-m4-int8.onnx", input_depth=5, tile_size=16)
+    bench_dir = _make_synthetic_bench_dir(tmp_path / "bench_rectina", onnx_p, model_ref_name="argus_v3")
+    out_dir = tmp_path / "out_rectina"
+
+    rep = run_precision_benchmark(
+        model_specs=["rectina-m4"],
+        bench_dir=bench_dir,
+        local_dir=local_dir,
+        out_dir=out_dir,
+        threads=1,
+        warmup=0,
+        timing_runs=1,
+    )
+    assert len(rep["models"]) == 1
+    m0 = rep["models"][0]
+    assert m0["name"] == "rectina-m4"
+    assert m0["has_fp32_reference"] is False
+    assert 0.0 <= m0["int8_eq_auc"] <= 1.0
+    md = (out_dir / "bench_summary.md").read_text(encoding="utf-8")
+    assert "| `rectina-m4` |" in md
 
 
 def test_bench_sha256_mismatch_raises_and_skip_flag(tiny_model, tmp_path: Path) -> None:

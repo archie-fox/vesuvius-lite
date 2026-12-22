@@ -170,3 +170,88 @@ def test_cli_export_dynconv_zero_calib_end_to_end(
     assert out["calibration_tiles"] == 0
     assert out["quantized_convs"] > 0
     assert int8_p.is_file()
+
+
+def test_cli_export_rectina_presets_and_out_dir(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import functools
+    import http.server
+    import threading
+    from unittest.mock import patch
+
+    import torch
+
+    ckpt_dir = tmp_path / "upstream" / "m6"
+    ckpt_dir.mkdir(parents=True)
+    ckpt_p = ckpt_dir / "ckpt_020000.pth"
+    torch.save({"model": tiny_model.state_dict()}, ckpt_p)
+
+    # 1. Local checkpoint + --preset rectina-m5 + --out-dir
+    out_dir_m5 = tmp_path / "exports_m5"
+    with patch("vesuvius_lite.model.load_public_reader", return_value=tiny_model):
+        rc = main(
+            [
+                "--json",
+                "export",
+                "--preset",
+                "rectina-m5",
+                "--checkpoint",
+                str(ckpt_p),
+                "--out-dir",
+                str(out_dir_m5),
+                "--input-depth",
+                "5",
+                "--tile-size",
+                "32",
+            ]
+        )
+    assert rc == 0
+    out_m5 = json.loads(capsys.readouterr().out)
+    assert out_m5["preset"] == "rectina-m5"
+    assert out_m5["upstream_repo"] == "evilaliv3/rectina"
+    assert out_m5["hub_hosted"] is False
+    assert (out_dir_m5 / "rectina-m5-fp32.onnx").is_file()
+    assert (out_dir_m5 / "rectina-m5-int8.onnx").is_file()
+
+    # 2. --preset rectina-m6 + --fetch-upstream against local HTTP server
+    class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    handler = functools.partial(_QuietHandler, directory=str(tmp_path / "upstream"))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    out_dir_m6 = tmp_path / "exports_m6"
+    try:
+        with patch("vesuvius_lite.model.load_public_reader", return_value=tiny_model):
+            rc6 = main(
+                [
+                    "--json",
+                    "export",
+                    "--preset",
+                    "rectina-m6",
+                    "--fetch-upstream",
+                    "--upstream-base-url",
+                    f"http://127.0.0.1:{port}",
+                    "--cache-dir",
+                    str(tmp_path / "ckpt_cache"),
+                    "--out-dir",
+                    str(out_dir_m6),
+                    "--input-depth",
+                    "5",
+                    "--tile-size",
+                    "32",
+                ]
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert rc6 == 0
+    out_m6 = json.loads(capsys.readouterr().out)
+    assert out_m6["preset"] == "rectina-m6"
+    assert out_m6["upstream_fetch"]["source"] == "download"
+    assert (out_dir_m6 / "rectina-m6-int8.onnx").is_file()

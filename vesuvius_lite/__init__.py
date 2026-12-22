@@ -1,8 +1,8 @@
-"""vesuvius-lite: fast CPU/MPS inference, S3 Zarr streaming, ensembling, 3D prediction audits, verification cards, GT audits, and Conv-LoRA."""
+"""vesuvius-lite: zero-PyTorch multi-scroll CPU ink engine (DynConv INT8 ONNX), S3 Zarr streaming, Conv-LoRA, and 3D pre-submission checks."""
 
 from __future__ import annotations
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 from .audit import (
     load_array,
@@ -36,7 +36,14 @@ from .gt_audit import (
     run_gt_disagreement_triage,
     save_gt_audit_strip_png,
 )
-from .hub import DEFAULT_HF_REPO, ONNX_HUB_PRESETS, resolve_onnx_model
+from .hub import (
+    DEFAULT_HF_REPO,
+    ONNX_HUB_PRESETS,
+    canonical_preset_name,
+    get_preset_spec,
+    list_presets,
+    resolve_onnx_model,
+)
 from .onnx_runner import (
     apply_antiflood_q75,
     normalize_stack_zscore,
@@ -66,10 +73,13 @@ __all__ = [
     "audit_reserved_scroll_firewall",
     "audit_tile_seams_and_histogram",
     "audit_z2_and_symmetry",
+    "canonical_preset_name",
     "compute_chiral_lift",
     "compute_offsheet_localization",
     "fetch_onesheet_bench",
     "format_bench_summary_markdown",
+    "get_preset_spec",
+    "list_presets",
     "load_array",
     "load_volume_3d",
     "normalize_stack_zscore",

@@ -11,9 +11,16 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from vesuvius_lite.cli import main
-from vesuvius_lite.hub import ONNX_HUB_PRESETS, resolve_onnx_model
+from vesuvius_lite.hub import (
+    ONNX_HUB_PRESETS,
+    canonical_preset_name,
+    get_preset_spec,
+    list_presets,
+    resolve_onnx_model,
+)
 from vesuvius_lite.onnx_runner import export_onnx_fp32
 
 
@@ -102,4 +109,47 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.6.0"
+    assert proc.stdout.strip() == "0.7.0"
+
+
+def test_rectina_m4_m5_m6_presets_and_local_only_guard(tiny_model, tmp_path: Path) -> None:
+    # Canonicalization & aliases
+    assert canonical_preset_name("rectina-m4") == "rectina-m4"
+    assert canonical_preset_name("rectina_m4") == "rectina-m4"
+    assert canonical_preset_name("m4") == "rectina-m4"
+    assert canonical_preset_name("rectina_m5") == "rectina-m5"
+    assert canonical_preset_name("M6") == "rectina-m6"
+
+    # Hub-hosted vs local-export separation (respects upstream author for M5/M6)
+    hub_only = set(list_presets(hub_only=True))
+    all_presets = set(list_presets(hub_only=False))
+    assert "rectina-m4" in hub_only
+    assert "rectina-m5" not in hub_only
+    assert "rectina-m6" not in hub_only
+    assert {"rectina-m4", "rectina-m5", "rectina-m6"}.issubset(all_presets)
+
+    _, spec_m4 = get_preset_spec("rectina-m4")
+    assert spec_m4["upstream_repo"] == "evilaliv3/rectina"
+    assert spec_m4["hub_hosted"] is True
+    assert len(spec_m4["sha256"]) == 64
+
+    # Calling resolve_onnx_model on rectina-m5/m6 without local_dir gives clear export instructions
+    with pytest.raises(FileNotFoundError, match="local-export preset"):
+        resolve_onnx_model("rectina-m6", cache_dir=tmp_path / "empty_cache")
+    with pytest.raises(FileNotFoundError, match="vesuvius-lite export --preset rectina-m5"):
+        resolve_onnx_model("rectina-m5", cache_dir=tmp_path / "empty_cache")
+
+    # Resolving rectina-m5 / rectina-m6 via --local-dir works seamlessly offline
+    local_exports = tmp_path / "local_exports"
+    local_exports.mkdir()
+    export_onnx_fp32(
+        tiny_model,
+        local_exports / ONNX_HUB_PRESETS["rectina-m6"]["filename"],
+        input_depth=5,
+        tile_size=16,
+    )
+    resolved_path, meta = resolve_onnx_model("rectina-m6", local_dir=local_exports)
+    assert resolved_path.is_file()
+    assert meta["name"] == "rectina-m6"
+    assert meta["source"] == "local_dir"
+    assert meta["upstream_repo"] == "evilaliv3/rectina"
