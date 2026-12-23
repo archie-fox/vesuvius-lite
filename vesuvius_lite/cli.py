@@ -1,4 +1,4 @@
-"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, bench, verify, gt-audit, audit-pred, lora, and audit."""
+"""Unified CLI for vesuvius-lite: export, infer, run, ensemble, bench, verify, gt-audit, audit-pred, void-check, lora, and audit."""
 
 from __future__ import annotations
 
@@ -122,8 +122,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
         stem = preset_canon or ckpt_path.stem
         if not out_fp32:
             out_fp32 = str(out_root / f"{stem}-fp32.onnx")
-        if not out_int8:
+        if not out_int8 and not args.fp32_only:
             out_int8 = str(out_root / f"{stem}-int8.onnx")
+    if args.fp32_only:
+        out_int8 = None
     if not out_fp32:
         raise ValueError("Provide --out-fp32 <path.onnx> or --out-dir <dir>.")
 
@@ -334,6 +336,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        precision=args.precision,
     )
     return _run_single_model_infer(
         command_name="run",
@@ -341,7 +344,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         backend="onnx",
         device="cpu",
         args=args,
-        extra_meta={"model_hub": resolve_meta},
+        extra_meta={
+            "precision": resolve_meta.get("precision_resolved"),
+            "model_hub": resolve_meta,
+        },
     )
 
 
@@ -373,6 +379,7 @@ def _cmd_ensemble(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        precision=args.precision,
         spatial_mask=active_mask,
     )
     if stream_info is not None:
@@ -510,6 +517,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        precision=args.precision,
     )
     if args.json:
         print(json.dumps(res, indent=2))
@@ -568,6 +576,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        precision=args.precision,
         candidate_label=args.label,
     )
     _emit(res, args.json)
@@ -622,6 +631,7 @@ def _cmd_gt_audit(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         local_dir=args.local_dir,
         base_url=args.base_url,
+        precision=args.precision,
     )
     _emit(res, args.json)
     return 0 if res["passed"] else 1
@@ -665,11 +675,47 @@ def _cmd_audit_pred(args: argparse.Namespace) -> int:
     return 0 if res["verdict"] != "FAIL" else 1
 
 
+def _cmd_void_check(args: argparse.Namespace) -> int:
+    from .void_check import run_void_check
+
+    res = run_void_check(
+        ct_path=args.ct,
+        prob_path=args.prob,
+        ct_key=args.ct_key,
+        prob_key=args.prob_key,
+        valid_mask_path=args.valid_mask,
+        out_png=args.out_png,
+        out_dir=args.out_dir,
+        label=args.label,
+        center_offset=args.center_offset,
+        half_depth=args.half_depth,
+        wall_half=args.wall_half,
+        papyrus_side=args.papyrus_side,
+        sigma_xy=args.sigma,
+        void_threshold=args.void_thr,
+        ct_scale=args.ct_scale,
+        dilation_radius=args.dilation_radius,
+        border_margin=args.border_margin,
+        ink_threshold=args.ink_thr,
+        bg_threshold=args.bg_thr,
+        max_wall_void=args.max_wall_void,
+        max_pap_void=args.max_pap_void,
+        max_p25=args.max_p25,
+        max_p50=args.max_p50,
+        max_active_pct=args.max_active_pct,
+        min_comp_area=args.min_comp_area,
+    )
+    _emit(res, args.json)
+    return 0 if res["passed"] else 1
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
     if args.audit_mode == "gt-audit":
         return _cmd_gt_audit(args)
     if args.audit_mode == "pred":
         return _cmd_audit_pred(args)
+    if args.audit_mode == "void-check":
+        return _cmd_void_check(args)
     if args.audit_mode == "chiral-check":
         res = run_chiral_check(
             args.fwd,
@@ -754,6 +800,58 @@ def _add_hub_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cache-dir", default=None, help="Local ONNX download cache directory.")
     parser.add_argument("--local-dir", default=None, help="Optional local directory with staged ONNX files.")
     parser.add_argument("--base-url", default=None, help="Optional custom HTTP base URL instead of HuggingFace.")
+    parser.add_argument(
+        "--precision",
+        choices=("auto", "fp32", "int8"),
+        default=None,
+        help=(
+            "ONNX precision: auto (default or $VESUVIUS_LITE_PRECISION; selects int8 on ARM64/VNNI "
+            "and prefers local/hosted fp32 on x86 AVX2 with safe int8 fallback), fp32, or int8."
+        ),
+    )
+
+
+def _add_void_check_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--ct", required=True, help="Input 3D (D, H, W) CT surface slab (.npy, .npz, .tif, or slice dir).")
+    parser.add_argument("--prob", required=True, help="Input 2D (H, W) ink probability map (.npy, .npz, .png, or .tif).")
+    parser.add_argument("--ct-key", default=None, help="Array key when reading --ct .npz files.")
+    parser.add_argument("--prob-key", default=None, help="Array key when reading --prob .npz files.")
+    parser.add_argument("--valid-mask", default=None, help="Optional 2D valid/interior mask (.npy/.png/.tif).")
+    parser.add_argument("--out-png", default=None, help="Optional path to save RGB diagnostic overlay PNG.")
+    parser.add_argument("--out-dir", default=None, help="Optional directory for void_check_overlay.png and void_check_report.json.")
+    parser.add_argument("--label", default=None, help="Optional sample label printed on the diagnostic overlay PNG.")
+    parser.add_argument("--center-offset", type=int, default=0, help="Depth offset in voxels relative to D // 2 (default: 0).")
+    parser.add_argument("--half-depth", type=int, default=8, help="Local half-depth window around center slice (default: 8).")
+    parser.add_argument("--wall-half", type=int, default=2, help="Surface wall half-depth around center slice (default: 2).")
+    parser.add_argument(
+        "--papyrus-side",
+        choices=("auto", "+n", "-n"),
+        default="auto",
+        help="Papyrus body direction relative to sheet center: auto (default), +n, or -n.",
+    )
+    parser.add_argument("--sigma", type=float, default=2.0, help="In-plane Gaussian smoothing sigma in px (default: 2.0).")
+    parser.add_argument(
+        "--void-thr",
+        type=float,
+        default=65.0,
+        help="Smoothed CT void/cavity threshold (default: 65.0 on 8-bit scale; configurable for scan range).",
+    )
+    parser.add_argument(
+        "--ct-scale",
+        choices=("auto", "raw", "u8"),
+        default="auto",
+        help="CT intensity scaling: auto (maps uint16/[0,1] float to 0..255 when --void-thr<=255), raw, or u8.",
+    )
+    parser.add_argument("--dilation-radius", type=int, default=5, help="Disk dilation radius in px around cavities (default: 5).")
+    parser.add_argument("--border-margin", type=int, default=16, help="Interior border margin in px (default: 16).")
+    parser.add_argument("--ink-thr", type=float, default=0.50, help="Predicted ink probability threshold (default: 0.50).")
+    parser.add_argument("--bg-thr", type=float, default=0.32, help="Background probability threshold (default: 0.32).")
+    parser.add_argument("--max-wall-void", type=float, default=0.25, help="Max allowed wall void overlap on ink for PASS (default: 0.25).")
+    parser.add_argument("--max-pap-void", type=float, default=0.35, help="Max allowed subsurface papyrus void overlap on ink for PASS (default: 0.35).")
+    parser.add_argument("--max-p25", type=float, default=0.38, help="Anti-flood max p25 probability for PASS (default: 0.38).")
+    parser.add_argument("--max-p50", type=float, default=0.48, help="Anti-flood max p50 probability for PASS (default: 0.48).")
+    parser.add_argument("--max-active-pct", type=float, default=35.0, help="Anti-flood max active ink coverage pct for PASS (default: 35.0).")
+    parser.add_argument("--min-comp-area", type=int, default=150, help="Minimum connected-component area in px for stroke count (default: 150).")
 
 
 def _add_gt_audit_args(parser: argparse.ArgumentParser) -> None:
@@ -862,6 +960,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--out-dir", default=None, help="Output directory to auto-write <preset>-fp32.onnx and <preset>-int8.onnx.")
     pe.add_argument("--out-fp32", default=None, help="Output FP32 .onnx path.")
     pe.add_argument("--out-int8", default=None, help="Optional output INT8 .onnx path.")
+    pe.add_argument(
+        "--fp32-only",
+        action="store_true",
+        help="Export only FP32 ONNX (skip INT8 quantization; useful for fast FP32 on x86 AVX2 CPUs).",
+    )
     pe.add_argument(
         "--quant-method",
         choices=("dynconv", "static-qdq"),
@@ -1071,6 +1174,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_audit_pred_args(pap)
 
+    # void-check (zero-ML coherent subsurface delamination-cavity check)
+    pvc = sub.add_parser(
+        "void-check",
+        help="Zero-ML coherent subsurface delamination-cavity & anti-flooding check for 2.5D ink maps on CT slabs.",
+    )
+    _add_void_check_args(pvc)
+
     # lora
     pl = sub.add_parser("lora", help="Inspect, fine-tune, or losslessly merge Conv-LoRA adapters.")
     lsub = pl.add_subparsers(dest="lora_mode", required=True)
@@ -1140,6 +1250,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_audit_pred_args(ap)
 
+    avc = asub.add_parser(
+        "void-check",
+        help="Zero-ML coherent subsurface delamination-cavity check (alias for `vesuvius-lite void-check`).",
+    )
+    _add_void_check_args(avc)
+
     return p
 
 
@@ -1174,6 +1290,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_gt_audit(args)
     if args.command == "audit-pred":
         return _cmd_audit_pred(args)
+    if args.command == "void-check":
+        return _cmd_void_check(args)
     if args.command == "lora":
         return _cmd_lora(args)
     if args.command == "audit":

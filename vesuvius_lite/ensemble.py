@@ -260,6 +260,7 @@ def run_onnx_ensemble(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    precision: str | None = None,
     spatial_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Run a multi-model INT8 ONNX ensemble on CPU and save maps, mosaic, and JSON record."""
@@ -288,6 +289,7 @@ def run_onnx_ensemble(
             cache_dir=cache_dir,
             local_dir=local_dir,
             base_url=base_url,
+            precision=precision,
         )
         m_name = resolve_meta["name"]
         m_norm = str(resolve_meta.get("recommended_norm", "zscore")) if norm == "auto" else norm
@@ -316,6 +318,9 @@ def run_onnx_ensemble(
             "name": m_name,
             "path": str(m_path),
             "source": resolve_meta["source"],
+            "precision_requested": resolve_meta.get("precision_requested"),
+            "precision_resolved": resolve_meta.get("precision_resolved"),
+            "precision_fallback": bool(resolve_meta.get("precision_fallback", False)),
             "norm": m_norm,
             "sha256": sha256_file(m_path),
             "size_mb": round(m_path.stat().st_size / (1024 * 1024), 2),
@@ -323,6 +328,8 @@ def run_onnx_ensemble(
             "prob_max": round(float(prob_f.max()), 5),
             "out_prob": str(per_model_out),
         }
+        if resolve_meta.get("precision_note"):
+            rec["precision_note"] = resolve_meta["precision_note"]
 
         panel_title = f"{m_name} (p995={rec['prob_p995']:.3f})"
         if auto_polarity and rev_stack is not None:
@@ -420,6 +427,7 @@ def run_onnx_ensemble(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "input_shape": list(stack_dhw.shape),
         "combine": combine,
+        "precision": precision or "auto",
         "norm": norm,
         "antiflood": bool(antiflood),
         "antiflood_threshold": float(antiflood_threshold),

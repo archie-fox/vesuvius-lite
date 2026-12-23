@@ -330,3 +330,68 @@ def test_normalize_stack_robust_mad_and_dynamic_spatial_dynconv(
         y = runner.predict_logits(x)
         assert y.shape == (1, 1, sz, sz)
         assert np.all(np.isfinite(y))
+
+
+def _ref_robust_mad_float64(
+    stack_dhw: np.ndarray,
+    *,
+    percentile_lower: float = 1.0,
+    percentile_upper: float = 99.0,
+    eps: float = 1e-6,
+) -> np.ndarray:
+    import math
+
+    arr = np.asarray(stack_dhw)
+    if arr.size == 0:
+        return arr.astype(np.float32)
+    if arr.dtype == np.uint8:
+        x = arr.astype(np.float64) / 255.0
+    elif arr.dtype == np.uint16:
+        x = arr.astype(np.float64) / 65280.0
+    else:
+        x = arr.astype(np.float64, copy=False)
+    deviation = float(np.std(x))
+    low, high = np.percentile(x, [float(percentile_lower), float(percentile_upper)])
+    clipped = np.clip(x, float(low), float(high))
+    center = float(np.percentile(clipped, 50.0))
+    mad = float(np.percentile(np.abs(clipped - center), 50.0))
+    scale = 1.4826 * mad
+    if not (math.isfinite(scale) and scale >= eps):
+        if math.isfinite(deviation) and abs(deviation) >= eps:
+            scale = abs(deviation)
+        elif math.isfinite(float(high - low)) and abs(float(high - low)) / 2.0 >= eps:
+            scale = abs(float(high - low)) / 2.0
+        else:
+            scale = 1.0
+    out = (clipped - center) / scale
+    out = np.where(np.isfinite(out), out, 0.0)
+    return out.astype(np.float32, copy=False)
+
+
+def test_histogram_robust_mad_bit_exact_parity_uint8_and_uint16() -> None:
+    rng = np.random.default_rng(2026)
+
+    cases: list[tuple[str, np.ndarray, float, float]] = [
+        ("u8_even_17x64x64", rng.integers(0, 256, size=(17, 64, 64), dtype=np.uint8), 1.0, 99.0),
+        ("u8_odd_17x31x33", rng.integers(20, 230, size=(17, 31, 33), dtype=np.uint8), 1.0, 99.0),
+        ("u8_frac_pct", rng.integers(40, 200, size=(17, 37, 41), dtype=np.uint8), 1.5, 98.5),
+        ("u8_constant", np.full((5, 16, 16), 123, dtype=np.uint8), 1.0, 99.0),
+        (
+            "u8_binary_zero_mad",
+            np.where(rng.random((5, 16, 16)) > 0.7, 200, 100).astype(np.uint8),
+            1.0,
+            99.0,
+        ),
+        ("u16_even_17x48x48", rng.integers(0, 65536, size=(17, 48, 48), dtype=np.uint16), 1.0, 99.0),
+        ("u16_odd_7x19x23", rng.integers(1000, 50000, size=(7, 19, 23), dtype=np.uint16), 2.5, 97.5),
+        ("u16_small_high_bin", np.array([[[0, 65000, 32000]]], dtype=np.uint16), 1.0, 99.0),
+        ("f32_path", rng.normal(120.0, 25.0, size=(5, 24, 24)).astype(np.float32), 1.0, 99.0),
+    ]
+
+    for name, arr, p_lo, p_hi in cases:
+        got = normalize_stack_robust_mad(arr, percentile_lower=p_lo, percentile_upper=p_hi)
+        ref = _ref_robust_mad_float64(arr, percentile_lower=p_lo, percentile_upper=p_hi)
+        assert got.dtype == np.float32, f"{name}: wrong dtype"
+        assert np.array_equal(got, ref), (
+            f"{name}: max abs diff = {float(np.max(np.abs(got - ref)))}"
+        )

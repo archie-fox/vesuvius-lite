@@ -3,9 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/archie-fox/vesuvius-lite/blob/main/notebooks/vesuvius_lite_quickstart.ipynb)
 [![HF ONNX Hub](https://img.shields.io/badge/HuggingFace-vesuvius--lite--onnx-yellow.svg)](https://huggingface.co/archie-fox/vesuvius-lite-onnx)
-[![Tests](https://img.shields.io/badge/pytest-76%20passed-brightgreen.svg)](#tests)
+[![Tests](https://img.shields.io/badge/pytest-84%20passed-brightgreen.svg)](#tests)
 
-Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** directly from S3 OME-Zarr + `.tifxyz` on any laptop (`run`, `ensemble`), export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `audit-pred`, `gt-audit`).
+Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** or local **FP32 ONNX** (`--precision auto|fp32|int8`) directly from S3 OME-Zarr + `.tifxyz` on any laptop (`run`, `ensemble`), export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `void-check`, `audit-pred`, `gt-audit`).
 
 Companion 3D post-processor: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight, `Z2`-exact sheet-tangent 3D ink sharpening & cross-wrap bleed suppression with OME-Zarr/TIFF CLI).
 
@@ -43,8 +43,9 @@ All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um
 
 ### Independent Community CPU Replication (`@jamiejmann` & `@lazyyboyyy`)
 
-Independently replicated on CPU by `@jamiejmann` across 4 labeled scrolls (`PHerc0841`, `PHerc1447`, `PHerc0009B`, `PHerc0500P2`) and on `@lazyyboyyy`'s `PHerc0841 (20260220213127)` `ink_9um` stress chip:
+Independently replicated on CPU by `@lazyyboyyy` (`OneSheet v0.14.0`, 8 windows across 4 scrolls, `15.68M` labeled pixels) and `@jamiejmann` (4 labeled scrolls: `PHerc0841`, `PHerc1447`, `PHerc0009B`, `PHerc0500P2`):
 
+- **`rectina-m4/m5/m6` Full 4-Scroll Validation (`@lazyyboyyy`, `OneSheet v0.14.0`):** Mean absolute AP drift vs PyTorch FP32 was `0.00086` (`M4`), `0.00060` (`M5`), and `0.00097` (`M6`), with bit-for-bit normalization parity across all `3,437` tiles. On Intel `i7-14700` (4T, AVX2 without AVX-512), FP32 ONNX ran ~2.2x faster than INT8 (`478 ms` FP32 / `424 ms` with histogram norm vs `1,073 ms` INT8), motivating `v0.9.0`'s `--precision` switch and histogram `robust_mad`.
 - **`reader-v4` 4-Scroll Independent CPU Mean (`@jamiejmann`):** ONNX FP32 `0.8793` AUC / `0.7471` AP / `0.6418` Dice -> **`DynConv` INT8 (`46 MB`) `0.8793` AUC / `0.7468` AP / `0.6461` Dice** (vs old `v0.1` quantized-decoder drop `0.8218` AUC; per-scroll `DynConv` AUC: `0841` 0.8797, `1447` 0.8115, `0009B` 0.9469, `0500P2` 0.8792).
 - **`ink-9um` `PHerc0841 (20260220213127)` (`@lazyyboyyy` fixture, `@jamiejmann` CPU):** FP32 `8,097` FPs / `0.8583` AP -> old Static QDQ `12,101` (`+4,004` FPs) / `0.8198` AP -> **`DynConv` INT8 (`36 MB`) `8,081` (`-16` FPs vs FP32) / `0.8610` AP**.
 
@@ -52,19 +53,20 @@ Independently replicated on CPU by `@jamiejmann` across 4 labeled scrolls (`PHer
 
 | Workflow | Command | Needs PyTorch? | What It Does |
 | :--- | :--- | :---: | :--- |
-| **1-Command CPU / S3 Ink Reading** | `vesuvius-lite run` / `ensemble` | No | Stream `.tifxyz` + S3 OME-Zarr through 8 hub `DynConv` INT8 readers (`36-46 MB`) with `--norm auto`, jump masking & `AF_Q75` |
+| **1-Command CPU / S3 Ink Reading** | `vesuvius-lite run` / `ensemble` | No | Stream `.tifxyz` + S3 OME-Zarr through 8 hub readers with `--precision auto|fp32|int8`, `--norm auto` (fast histogram `robust_mad`), jump masking & `AF_Q75` |
+| **Subsurface Cavity Veto** | `vesuvius-lite void-check` | No | Zero-ML coherent subsurface delamination-cavity check (`sigma=2.0`, `wall_void`, `pap_void`, enrichment, anti-flooding `p25/p50`, RGB overlay PNG) |
 | **40+ Pair Precision Benchmark** | `vesuvius-lite bench --fetch-bench` | No | Reproduce `onesheet-bench-pairs` FP32-vs-INT8 AUC/AP/SQNR/FP@80% metrics with SHA-256 verification |
-| **Local `DynConv` Export (`M4/M5/M6`)** | `vesuvius-lite export --preset` | Yes | Zero-calibration `DynConv` INT8 export (`--quant-scope auto`, `--avx2-safe` 7-bit option) |
+| **Local Export (`FP32` / `DynConv`)** | `vesuvius-lite export --preset` | Yes | Zero-calibration `DynConv` INT8 or `--fp32-only` ONNX export (`--quant-scope auto`, `--avx2-safe` 7-bit option) |
 | **Laptop Scroll Adaptation** | `vesuvius-lite lora` | Yes | `1.91 MB` FP16 Conv-LoRA fine-tuning (`~1.15 GB` RAM/VRAM) with lossless weight merge (`5.7e-6` diff) |
 | **Pre-Submission Quality Helpers** | `vesuvius-lite verify` / `audit-pred` / `gt-audit` | No | Chiral/off-sheet cards, 3D bleed/Z2/crack/seam checks, and `0/13` GP2027 firewall compliance |
 
 ## Install
 
-Requires Python 3.10+. Zero PyTorch needed for `run`, `ensemble`, `bench`, `verify`, `audit-pred`, and `gt-audit`:
+Requires Python 3.10+. Zero PyTorch needed for `run`, `ensemble`, `bench`, `verify`, `void-check`, `audit-pred`, and `gt-audit`:
 
 ```bash
-# Recommended zero-PyTorch install (ONNX INT8 inference + S3 OME-Zarr streaming)
-uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.8.0"
+# Recommended zero-PyTorch install (ONNX inference + S3 OME-Zarr streaming)
+uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.9.0"
 
 # Full local clone (adds PyTorch for local export & Conv-LoRA)
 git clone https://github.com/archie-fox/vesuvius-lite.git && cd vesuvius-lite
@@ -109,16 +111,18 @@ vesuvius-lite ensemble \
 ### 2. Local Zero-Calibration `DynConv` Export (`rectina-m4`, `rectina-m5`, `rectina-m6`, or any MIT `.pth`)
 
 ```bash
-# Export Rectina M5 or M6 locally to 36.0 MB DynConv INT8 ONNX (0 calibration tiles)
-# Add --avx2-safe for 7-bit weights [-63, 63] on pre-VNNI x86 AVX2 CPUs
+# Export Rectina M5 or M6 locally to FP32 + 36.0 MB DynConv INT8 ONNX (0 calibration tiles)
+# Add --fp32-only on x86 AVX2 CPUs (without AVX-512 VNNI) for faster FP32 inference,
+# or --avx2-safe for 7-bit INT8 weights [-63, 63] on pre-VNNI CPUs
 vesuvius-lite export \
   --preset rectina-m6 \
-  --checkpoint ./m6/ckpt_020000.pth \
+  --fetch-upstream \
   --out-dir ./my_exports
 
-# Run or benchmark your locally exported Rectina M6 immediately (zero PyTorch)
+# Run locally with --precision auto|fp32|int8 (or VESUVIUS_LITE_PRECISION=fp32)
 vesuvius-lite run \
   --model rectina-m6 \
+  --precision auto \
   --local-dir ./my_exports \
   --input subvolume_17hw.npy \
   --out pred_m6.png \
@@ -159,11 +163,18 @@ vesuvius-lite lora merge \
 
 `1.91 MB` FP16 adapter (`~1.15 GB` RAM/VRAM, `0.38 s/step` MPS) folding losslessly back into plain `nn.Conv2d` (`max abs logit diff = 5.72e-06`).
 
-## Pre-Submission Helpers (`verify`, `audit-pred`, `gt-audit`)
+## Pre-Submission Helpers (`verify`, `void-check`, `audit-pred`, `gt-audit`)
 
-Built-in zero-PyTorch utilities for verifying reading polarity, checking 3D prediction volumes before submission, and enforcing `0/13` GP2027 reserved-scroll compliance:
+Built-in zero-PyTorch utilities for verifying reading polarity, catching subsurface delamination-cavity illusions, checking 3D prediction volumes before submission, and enforcing `0/13` GP2027 reserved-scroll compliance:
 
 ```bash
+# Zero-ML coherent subsurface delamination-cavity check (< 0.1 s on CPU, optional RGB overlay PNG)
+vesuvius-lite void-check \
+  --ct surface_slab_17hw.npy \
+  --prob pred_m6.npy \
+  --void-thr 65 \
+  --out-dir ./void_check_out
+
 # First Letters chiral + off-sheet verification card (~3.6-4.5 s on 2T CPU)
 vesuvius-lite verify \
   --models argus-v3,reader-v3,reader-v4 \
@@ -206,18 +217,20 @@ vesuvius-lite gt-audit \
 
 </details>
 
-## What's New in v0.8.0
+## What's New in v0.9.0
 
-- **Hub-Ready `rectina-m5` & `rectina-m6` (`36.0 MB` Dynamic-Spatial `DynConv` INT8 ONNX)**: Promoted both [`evilaliv3/rectina`](https://huggingface.co/evilaliv3/rectina) checkpoints (`m5/ckpt_040000.pth`, `m6/ckpt_020000.pth`, Copyright (c) 2026 Giovanni Pellerano) to SHA-256 verified hub presets on `archie-fox/vesuvius-lite-onnx` with explicit author permission, bringing the zero-PyTorch hub to **8 MIT 2.5D readers**.
-  - **Dynamic spatial axes** (`['batch', 1, 17, 'height', 'width']`): run natively at `128px` (`~69-79 ms/tile`), `256px` (`~296-301 ms/tile`), or `384px` (`~633-668 ms/tile`, 2T CPU) with bit-exact (`0.0` diff) parity vs static `256px` and exact FP32 inputs to all 64 `InstanceNormalization` nodes.
-  - **`[p1, p99]` `robust_mad` normalization (`--norm robust-mad` / `--norm auto`)**: Added pure-NumPy `normalize_stack_robust_mad` matching `villa` / Rectina M4-M6 training normalization (`rectina-m6` `onesheet-bench-pairs` 4-scroll AUC `0.9256 -> 0.9262`, AP `0.9218 -> 0.9220`, `r = 0.9996`, `32.3 dB` logit / `40.2 dB` prob SQNR; `rectina-m5` AUC `0.9190 -> 0.9193`, `r = 0.9994`, `30.4 dB` logit / `38.5 dB` prob SQNR), plus auto `75%` tile stride default so `--tile-size 128` / `384` never leaves gaps.
-- **Previously in v0.7.0**: Added hub-ready `rectina-m4` (`36.0 MB`, `0.9129` 4-scroll AUC, `-107` FPs vs FP32), real 4-scroll Hero visuals, `.safetensors` export support, and equal-scroll ROC-AUC in `bench_summary.md`.
+- **Auto CPU Precision (`--precision {auto,fp32,int8}` + `VESUVIUS_LITE_PRECISION`)**: Selects `int8` on ARM64 / x86 VNNI CPUs (where `DynConv` INT8 is faster and 3.7x smaller), and prefers local/hosted `fp32` ONNX on x86 AVX2 CPUs without VNNI (falling back safely to hub INT8 when local FP32 weights are not staged). Added `--fp32-only` to `vesuvius-lite export` for 1-command local FP32 exports.
+- **Bit-Exact Histogram `robust_mad` (5x-12x Faster)**: Replaced full-tile float64 percentile sorts with an exact `np.bincount` + LUT path for `uint8` and `uint16` slabs (`0.0` max abs diff across all 8 `onesheet-bench-pairs` chips and synthetic edge cases; `uint8` `17x384x384` `62.4 -> 5.2 ms`, **12.1x**; `uint16` `17x384x384` `67.6 -> 7.3 ms`, **9.3x**).
+- **Zero-ML Subsurface Cavity Check (`vesuvius-lite void-check`)**: Catches high-scoring 2.5D false positives along the rims of subsurface delamination cavities behind intact surface fibers (`sigma=2.0` smoothed CT `< thr` [default 65, configurable with `--void-thr` / `--ct-scale`], `wall_void_frac`, `pap_void_frac`, ink-vs-background enrichment, anti-flooding `p25/p50`, JSON report, and optional RGB diagnostic overlay PNG).
+- See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v0.8.0` - `v0.1.0`).
 
 ## Runtime & Memory Footprint (CPU, Zero PyTorch)
 
-- **2.5D CPU inference (Apple M5 Pro)**: `~181 ms/tile` (4T `ink-9um` `DynConv`, `256px`, vs `329 ms` PyTorch FP32); `~69-79 ms` (`128px`), `~296-301 ms` (`256px`), `~633-668 ms` (`384px`) on 2T CPU for dynamic-spatial `rectina-m5` / `rectina-m6`; 4-model ensemble with `--auto-polarity --antiflood` runs in `~1.6-2.0 s` (`~708 MB` peak RSS).
+- **Apple Silicon ARM64 (`rectina-m5` / `rectina-m6`, 4T CPU):** `DynConv` INT8 (`36.0 MB`) beats FP32 ONNX (`131.9 MB`) at every tile size: `rectina-m6` `59.7 vs 72.5 ms` (`128px`, 1.21x), `225.9 vs 229.8 ms` (`256px`, 1.02x), `432.2 vs 503.1 ms` (`384px`, 1.16x); `rectina-m5` `61.5 vs 71.9 ms` (`128px`, 1.17x), `211.1 vs 228.1 ms` (`256px`, 1.08x), `517.8 vs 617.0 ms` (`384px`, 1.19x).
+- **x86 AVX2 without VNNI (e.g. Intel `i7-14700`, 4T, `@lazyyboyyy`):** FP32 ONNX runs ~2.2x faster than INT8 (`478 ms` / `424 ms` with histogram norm vs `1,073 ms`); use `vesuvius-lite export --preset <name> --fetch-upstream --fp32-only --out-dir ./exports` and `--local-dir ./exports --precision auto`.
+- **Fast `robust_mad` norm (bit-exact):** `0.6 ms` (`128px`), `2.4 ms` (`256px`), `5.2 ms` (`384px`) for `uint8` (`~12x` faster than float64 percentiles).
+- **4-model ensemble + helpers:** 4-model ensemble with `--auto-polarity --antiflood` runs in `~1.6-2.0 s` (`~708 MB` peak RSS); `void-check` `< 0.1 s`; `audit-pred` `~0.5 s`; `verify` `~3.6-4.5 s`; `gt-audit` `~3.4-4.9 s`.
 - **ARM64 `bfloat16` guard**: Explicitly blocks PyTorch CPU `bfloat16` autocast (which triggers a ~144x scalar `Conv3d` fallback on ARM64).
-- **Pre-submission helpers (2T CPU)**: `verify` `~3.6-4.5 s` (`< 710 MB` RSS); `gt-audit` `~3.4-4.9 s`; `audit-pred` `~0.5 s` (`< 220 MB` RSS).
 
 ## Tests
 

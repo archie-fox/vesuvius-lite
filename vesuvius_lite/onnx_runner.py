@@ -26,6 +26,88 @@ def normalize_stack_zscore(stack_dhw: np.ndarray) -> np.ndarray:
     return (x - mean) / max(std, 1e-6)
 
 
+def _percentile_from_sorted_cdf(
+    sorted_vals: np.ndarray,
+    cdf: np.ndarray,
+    n: int,
+    percentile: float,
+) -> float:
+    """Bit-exact match for NumPy linear-interpolation percentile on a discrete histogram."""
+    q = float(np.true_divide(float(percentile), 100.0))
+    virtual_index = float(n * q + (1.0 - q) - 1.0)
+    if virtual_index >= n - 1:
+        i = n - 1
+        j = n - 1
+        gamma = 0.0
+    elif virtual_index < 0.0:
+        i = 0
+        j = 0
+        gamma = 0.0
+    else:
+        i = int(math.floor(virtual_index))
+        j = min(i + 1, n - 1)
+        gamma = virtual_index - i
+    a = float(sorted_vals[int(np.searchsorted(cdf, i, side="right"))])
+    b = float(sorted_vals[int(np.searchsorted(cdf, j, side="right"))])
+    diff = b - a
+    if gamma >= 0.5:
+        return b - diff * (1.0 - gamma)
+    return a + diff * gamma
+
+
+def _normalize_stack_robust_mad_hist(
+    arr: np.ndarray,
+    *,
+    denom: float,
+    percentile_lower: float,
+    percentile_upper: float,
+    eps: float,
+) -> np.ndarray:
+    """Exact histogram + LUT implementation of robust_mad for uint8 / uint16 slabs."""
+    n = int(arr.size)
+    counts = np.bincount(arr.ravel())
+    nz_bins = np.flatnonzero(counts)
+    nz_counts = counts[nz_bins]
+    cdf = np.cumsum(nz_counts, dtype=np.int64)
+    x_bins = nz_bins.astype(np.float64) / denom
+
+    low = _percentile_from_sorted_cdf(x_bins, cdf, n, percentile_lower)
+    high = _percentile_from_sorted_cdf(x_bins, cdf, n, percentile_upper)
+
+    clipped_bins = np.clip(x_bins, low, high)
+    center = _percentile_from_sorted_cdf(clipped_bins, cdf, n, 50.0)
+
+    dev_bins = np.abs(clipped_bins - center)
+    order = np.argsort(dev_bins, kind="mergesort")
+    dev_sorted = dev_bins[order]
+    cdf_dev = np.cumsum(nz_counts[order], dtype=np.int64)
+    mad = _percentile_from_sorted_cdf(dev_sorted, cdf_dev, n, 50.0)
+
+    scale = 1.4826 * mad
+    if not (math.isfinite(scale) and scale >= eps):
+        # Rare degenerate slab (constant or bimodal MAD=0): compute exact std fallback
+        deviation = float(np.std(arr.astype(np.float64) / denom))
+        if math.isfinite(deviation) and abs(deviation) >= eps:
+            scale = abs(deviation)
+        elif math.isfinite(float(high - low)) and abs(float(high - low)) / 2.0 >= eps:
+            scale = abs(float(high - low)) / 2.0
+        else:
+            scale = 1.0
+
+    max_bin = int(nz_bins[-1])
+    if arr.dtype == np.uint8 or n >= max_bin + 1:
+        lut = np.zeros(max_bin + 1, dtype=np.float32)
+        lut_vals = (clipped_bins - center) / scale
+        lut_vals = np.where(np.isfinite(lut_vals), lut_vals, 0.0)
+        lut[nz_bins] = lut_vals.astype(np.float32, copy=False)
+        return lut[arr]
+
+    x = arr.astype(np.float64) / denom
+    out = (np.clip(x, low, high) - center) / scale
+    out = np.where(np.isfinite(out), out, 0.0)
+    return out.astype(np.float32, copy=False)
+
+
 def normalize_stack_robust_mad(
     stack_dhw: np.ndarray,
     *,
@@ -33,17 +115,32 @@ def normalize_stack_robust_mad(
     percentile_upper: float = 99.0,
     eps: float = 1e-6,
 ) -> np.ndarray:
-    """Per-tile [p1, p99] clipped median/MAD normalization matching villa / Rectina M4-M6."""
+    """Per-tile [p1, p99] clipped median/MAD normalization matching villa / Rectina M4-M6.
+
+    Uses an exact bincount histogram + LUT fast path for uint8 and uint16 slabs
+    (bit-exact with NumPy float64 percentile math, avoiding full-tile float64 sorts).
+    """
     arr = np.asarray(stack_dhw)
     if arr.size == 0:
         return arr.astype(np.float32)
     if arr.dtype == np.uint8:
-        x = arr.astype(np.float64) / 255.0
-    elif arr.dtype == np.uint16:
-        x = arr.astype(np.float64) / 65280.0
-    else:
-        x = arr.astype(np.float64, copy=False)
+        return _normalize_stack_robust_mad_hist(
+            arr,
+            denom=255.0,
+            percentile_lower=float(percentile_lower),
+            percentile_upper=float(percentile_upper),
+            eps=float(eps),
+        )
+    if arr.dtype == np.uint16:
+        return _normalize_stack_robust_mad_hist(
+            arr,
+            denom=65280.0,
+            percentile_lower=float(percentile_lower),
+            percentile_upper=float(percentile_upper),
+            eps=float(eps),
+        )
 
+    x = arr.astype(np.float64, copy=False)
     deviation = float(np.std(x))
     low, high = np.percentile(x, [float(percentile_lower), float(percentile_upper)])
     clipped = np.clip(x, float(low), float(high))

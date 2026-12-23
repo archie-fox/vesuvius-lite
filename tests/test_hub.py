@@ -16,10 +16,13 @@ import pytest
 from vesuvius_lite.cli import main
 from vesuvius_lite.hub import (
     ONNX_HUB_PRESETS,
+    PRECISION_ENV_VAR,
     canonical_preset_name,
+    detect_cpu_precision_profile,
     get_preset_spec,
     list_presets,
     resolve_onnx_model,
+    resolve_precision,
 )
 from vesuvius_lite.onnx_runner import export_onnx_fp32
 
@@ -92,7 +95,7 @@ def test_cli_run_local_dir_and_http_hub_cache(tiny_model, tmp_path: Path, capsys
 
 
 def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
-    """Verify ONNX inference, S3 Zarr streaming, hub, ensemble, bench, verify, gt_audit, and audit_pred never import torch."""
+    """Verify ONNX inference, S3 Zarr streaming, hub, ensemble, bench, verify, gt_audit, audit_pred, and void_check never import torch."""
     code = (
         "import sys; "
         "import vesuvius_lite; "
@@ -104,12 +107,13 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "import vesuvius_lite.verify; "
         "import vesuvius_lite.gt_audit; "
         "import vesuvius_lite.audit_pred; "
+        "import vesuvius_lite.void_check; "
         "import vesuvius_lite.cli; "
         "assert 'torch' not in sys.modules, 'torch was imported unexpectedly!'; "
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.8.0"
+    assert proc.stdout.strip() == "0.9.0"
 
 
 def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
@@ -182,3 +186,112 @@ def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
     assert meta["recommended_norm"] == "robust_mad"
     assert meta["recommended_tile_size"] == 384
     assert meta["dynamic_spatial"] is True
+
+
+def test_precision_selection_env_var_and_x86_avx2_auto_behavior(
+    tiny_model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vesuvius_lite.hub as hub_mod
+
+    # 1. CPU profile detection across ARM64, x86 AVX2-only, and x86 VNNI
+    monkeypatch.setattr(hub_mod.platform, "machine", lambda: "arm64")
+    p_arm = detect_cpu_precision_profile()
+    assert p_arm["preferred_precision"] == "int8"
+    assert p_arm["has_fast_int8"] is True
+
+    monkeypatch.setattr(hub_mod.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hub_mod, "_read_x86_cpu_flags", lambda: {"avx", "avx2", "fma"})
+    p_avx2 = detect_cpu_precision_profile()
+    assert p_avx2["preferred_precision"] == "fp32"
+    assert p_avx2["has_avx2"] is True
+    assert p_avx2["has_vnni"] is False
+
+    monkeypatch.setattr(hub_mod, "_read_x86_cpu_flags", lambda: {"avx2", "avx512_vnni"})
+    p_vnni = detect_cpu_precision_profile()
+    assert p_vnni["preferred_precision"] == "int8"
+    assert p_vnni["has_vnni"] is True
+
+    # 2. Env var precedence and invalid precision check
+    monkeypatch.setenv(PRECISION_ENV_VAR, "fp32")
+    req, _ = resolve_precision(None)
+    assert req == "fp32"
+    req_override, _ = resolve_precision("int8")
+    assert req_override == "int8"
+    with pytest.raises(ValueError, match="Unsupported precision"):
+        resolve_precision("fp16")
+    monkeypatch.delenv(PRECISION_ENV_VAR, raising=False)
+
+    # 3. Local-dir containing BOTH fp32 and int8 exports on simulated x86 AVX2
+    local_both = tmp_path / "both"
+    local_both.mkdir()
+    fp32_file = export_onnx_fp32(
+        tiny_model, local_both / "rectina-m6-fp32.onnx", input_depth=5, tile_size=16
+    )
+    int8_file = export_onnx_fp32(
+        tiny_model, local_both / "rectina-m6-int8.onnx", input_depth=5, tile_size=16
+    )
+
+    monkeypatch.setattr(hub_mod.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hub_mod, "_read_x86_cpu_flags", lambda: {"avx2"})
+
+    # Auto on AVX2 picks fp32 when present
+    p_auto, m_auto = resolve_onnx_model("rectina-m6", local_dir=local_both, precision="auto")
+    assert p_auto == fp32_file
+    assert m_auto["precision_resolved"] == "fp32"
+    assert m_auto["precision_fallback"] is False
+
+    # Explicit int8 overrides AVX2 auto
+    p_i8, m_i8 = resolve_onnx_model("rectina-m6", local_dir=local_both, precision="int8")
+    assert p_i8 == int8_file
+    assert m_i8["precision_resolved"] == "int8"
+
+    # 4. Safe fallback on AVX2 when only int8 is available (never breaks existing INT8 hubs!)
+    local_int8_only = tmp_path / "int8_only"
+    local_int8_only.mkdir()
+    i8_only = export_onnx_fp32(
+        tiny_model, local_int8_only / "rectina-m6-int8.onnx", input_depth=5, tile_size=16
+    )
+    p_fb, m_fb = resolve_onnx_model(
+        "rectina-m6",
+        local_dir=local_int8_only,
+        cache_dir=tmp_path / "empty_cache",
+        precision="auto",
+    )
+    assert p_fb == i8_only
+    assert m_fb["precision_resolved"] == "int8"
+    assert m_fb["precision_fallback"] is True
+    assert "fp32-only" in m_fb["precision_note"]
+
+    # Explicit --precision fp32 raises helpful FileNotFoundError when FP32 is absent
+    with pytest.raises(FileNotFoundError, match="--fp32-only"):
+        resolve_onnx_model(
+            "rectina-m6",
+            local_dir=local_int8_only,
+            cache_dir=tmp_path / "empty_cache",
+            precision="fp32",
+        )
+
+    # 5. Remote HTTP server serving only int8 gracefully falls back under auto on AVX2,
+    #    and downloads fp32 directly when hosted!
+    class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    handler = functools.partial(_QuietHandler, directory=str(local_int8_only))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        p_http, m_http = resolve_onnx_model(
+            "rectina-m6",
+            base_url=f"http://127.0.0.1:{port}",
+            cache_dir=tmp_path / "http_cache",
+            precision="auto",
+        )
+        assert p_http.name == "rectina-m6-int8.onnx"
+        assert m_http["precision_resolved"] == "int8"
+        assert m_http["precision_fallback"] is True
+    finally:
+        server.shutdown()
+        server.server_close()

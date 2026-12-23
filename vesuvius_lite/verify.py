@@ -780,6 +780,7 @@ def _run_ensemble_on_slabs(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    precision: str | None = None,
 ) -> tuple[dict[str, np.ndarray], list[dict[str, Any]], int]:
     """Run each ONNX model sequentially across all requested slabs to cap peak RSS."""
     logits_acc: dict[str, list[np.ndarray]] = {k: [] for k in slabs}
@@ -794,6 +795,7 @@ def _run_ensemble_on_slabs(
             cache_dir=cache_dir,
             local_dir=local_dir,
             base_url=base_url,
+            precision=precision,
         )
         t0 = time.perf_counter()
         runner = ONNXInkRunner(m_path, threads=threads)
@@ -820,6 +822,7 @@ def _run_ensemble_on_slabs(
                 "name": resolve_meta["name"],
                 "path": str(m_path),
                 "source": resolve_meta["source"],
+                "precision_resolved": resolve_meta.get("precision_resolved"),
                 "sha256": sha256_file(m_path),
                 "size_mb": round(m_path.stat().st_size / (1024 * 1024), 2),
                 "slab_p99": per_slab_p99,
@@ -882,6 +885,7 @@ def run_verify(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    precision: str | None = None,
     candidate_label: str | None = None,
 ) -> dict[str, Any]:
     """Run one-command First Letters candidate verification and write report + card PNG."""
@@ -958,6 +962,7 @@ def run_verify(
             cache_dir=cache_dir,
             local_dir=local_dir,
             base_url=base_url,
+            precision=precision,
         )
         if model_depth is None:
             peek = ONNXInkRunner(first_p, threads=1)
@@ -1056,6 +1061,7 @@ def run_verify(
             cache_dir=cache_dir,
             local_dir=local_dir,
             base_url=base_url,
+            precision=precision,
         )
 
         if active_surface_mask is not None and mask_jumps:

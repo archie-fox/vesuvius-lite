@@ -346,7 +346,8 @@ def format_bench_summary_markdown(report: dict[str, Any]) -> str:
         (
             f"- **Runtime:** `onnxruntime {sys_info.get('onnxruntime_version', '?')}` | "
             f"CPU `{sys_info.get('machine', '?')}` ({sys_info.get('cpu_count', '?')} cores, "
-            f"`threads={sys_info.get('threads', '?')}`) | Peak RSS `{report.get('peak_rss_mb', 0):.1f} MB`"
+            f"`threads={sys_info.get('threads', '?')}`, `precision={report.get('precision', 'auto')}`) | "
+            f"Peak RSS `{report.get('peak_rss_mb', 0):.1f} MB`"
         ),
         "",
         (
@@ -395,6 +396,7 @@ def run_precision_benchmark(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    precision: str | None = None,
 ) -> dict[str, Any]:
     """Run the zero-PyTorch `onesheet-bench-pairs` precision benchmark across requested models."""
     if not model_specs:
@@ -451,6 +453,7 @@ def run_precision_benchmark(
             cache_dir=cache_dir,
             local_dir=local_dir,
             base_url=base_url,
+            precision=precision,
         )
         m_name = explicit_name or str(resolve_meta["name"])
         m_norm = str(resolve_meta.get("recommended_norm", "zscore")) if norm == "auto" else norm
@@ -563,6 +566,9 @@ def run_precision_benchmark(
                 "name": m_name,
                 "path": str(model_path),
                 "source": resolve_meta["source"],
+                "precision_requested": resolve_meta.get("precision_requested"),
+                "precision_resolved": resolve_meta.get("precision_resolved"),
+                "precision_fallback": bool(resolve_meta.get("precision_fallback", False)),
                 "norm": m_norm,
                 "sha256": sha256_file(model_path),
                 "size_mb": round(model_path.stat().st_size / (1024 * 1024), 2),
@@ -622,6 +628,7 @@ def run_precision_benchmark(
         "num_scrolls": len(scrolls),
         "scrolls": scrolls,
         "focus_sid": focus_sid,
+        "precision": precision or "auto",
         "norm": norm,
         "sha256_verified": bool(verify_sha256),
         "system": {

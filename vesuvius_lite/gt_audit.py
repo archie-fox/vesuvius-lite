@@ -1146,6 +1146,7 @@ def run_gt_audit(
     cache_dir: str | Path | None = None,
     local_dir: str | Path | None = None,
     base_url: str | None = None,
+    precision: str | None = None,
 ) -> dict[str, Any]:
     """Run GP2027 reserved-scroll firewall audit and/or 3D/2D GT disagreement triage."""
     if not firewall_targets and gt_path is None:
@@ -1206,6 +1207,7 @@ def run_gt_audit(
                 cache_dir=cache_dir,
                 local_dir=local_dir,
                 base_url=base_url,
+                precision=precision,
             )
             peek = ONNXInkRunner(first_p, threads=1)
             m_depth = int(peek.expected_input_depth) if peek.expected_input_depth else 17
@@ -1234,6 +1236,7 @@ def run_gt_audit(
                 cache_dir=cache_dir,
                 local_dir=local_dir,
                 base_url=base_url,
+                precision=precision,
             )
             prob = probs["fwd"]
             prob_rev = probs["rev"]

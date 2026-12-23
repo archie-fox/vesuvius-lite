@@ -329,3 +329,73 @@ def test_cli_run_and_ensemble_auto_norm_and_auto_stride(
     epayload = json.loads(capsys.readouterr().out)
     assert epayload["norm"] == "auto"
     assert epayload["models"][0]["norm"] == "robust_mad"
+
+
+def test_cli_export_fp32_only_and_run_precision_flag(
+    tiny_model: Local3DStem2DUNet, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import patch
+
+    import torch
+
+    ckpt_p = tmp_path / "m6.pth"
+    torch.save({"model": tiny_model.state_dict()}, ckpt_p)
+    out_dir = tmp_path / "fp32_exports"
+
+    with patch("vesuvius_lite.model.load_public_reader", return_value=tiny_model):
+        rc = main(
+            [
+                "--json",
+                "export",
+                "--preset",
+                "rectina-m6",
+                "--checkpoint",
+                str(ckpt_p),
+                "--out-dir",
+                str(out_dir),
+                "--fp32-only",
+                "--input-depth",
+                "5",
+                "--tile-size",
+                "16",
+            ]
+        )
+    assert rc == 0
+    exp_out = json.loads(capsys.readouterr().out)
+    assert (out_dir / "rectina-m6-fp32.onnx").is_file()
+    assert not (out_dir / "rectina-m6-int8.onnx").exists()
+    assert "out_int8" not in exp_out
+
+    stack = np.random.default_rng(7).integers(20, 230, size=(5, 16, 16), dtype=np.uint8)
+    in_p = tmp_path / "slab.npy"
+    out_p = tmp_path / "pred_fp32.npy"
+    np.save(in_p, stack)
+
+    rc_run = main(
+        [
+            "--json",
+            "run",
+            "--model",
+            "rectina-m6",
+            "--precision",
+            "fp32",
+            "--local-dir",
+            str(out_dir),
+            "--input",
+            str(in_p),
+            "--out",
+            str(out_p),
+            "--tile-size",
+            "16",
+            "--norm",
+            "auto",
+            "--threads",
+            "2",
+        ]
+    )
+    assert rc_run == 0
+    run_out = json.loads(capsys.readouterr().out)
+    assert run_out["precision"] == "fp32"
+    assert run_out["model_hub"]["precision_resolved"] == "fp32"
+    assert run_out["norm"] == "robust_mad"
+    assert out_p.is_file()
