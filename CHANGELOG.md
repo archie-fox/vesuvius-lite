@@ -4,7 +4,7 @@
 
 - Hosted dynamic-spatial **FP32 ONNX** exports (`rectina-m5-fp32.onnx`, `rectina-m6-fp32.onnx`) on [`archie-fox/vesuvius-lite-onnx`](https://huggingface.co/archie-fox/vesuvius-lite-onnx) with pinned SHA-256 verification so `--precision auto` downloads FP32 automatically on x86 AVX2 CPUs without VNNI.
 - Added optional Zarr v3 / `vc-delta3d` streaming reader (`ZarrV3Volume`, `open_zarr_volume`) behind an isolated Python `>= 3.12` optional extra (`vesuvius-lite[vcd3d]`), keeping Python 3.10/3.11 installs and zero-PyTorch CPU runs untouched.
-- Launched the live free-CPU Gradio demo Space at https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo.
+- Launched the interactive browser demo Space (pre-rendered 2-thread CPU outputs) at https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo.
 - Updated the Colab quickstart notebook to lead with live real `PHerc0841` reading (`rectina-m6,argus-v3,reader-v4`) immediately after install.
 
 ## v0.9.0 - 2026-12-23

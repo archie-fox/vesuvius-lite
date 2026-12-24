@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/archie-fox/vesuvius-lite/blob/main/notebooks/vesuvius_lite_quickstart.ipynb)
-[![Live CPU Demo](https://img.shields.io/badge/🤗%20Spaces-vesuvius--lite--demo-blue.svg)](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)
+[![Interactive Demo](https://img.shields.io/badge/🤗%20Spaces-vesuvius--lite--demo-blue.svg)](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)
 [![HF ONNX Hub](https://img.shields.io/badge/HuggingFace-vesuvius--lite--onnx-yellow.svg)](https://huggingface.co/archie-fox/vesuvius-lite-onnx)
 [![Tests](https://img.shields.io/badge/pytest-85%20passed-brightgreen.svg)](#tests)
 
@@ -32,7 +32,7 @@ All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`rectina-m6`** | `evilaliv3/rectina` (`m6`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9246 -> **0.9241** (`0.9262`†) | -0.00070 (`+0.00020`†) | **0.9994** (`0.9996`†) | 30.8 / 39.0 dB (`32.3 / 40.2`†) | **`1,667`** (+112) |
 | **`rectina-m5`** | `evilaliv3/rectina` (`m5`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9156 -> **0.9164** (`0.9193`†) | **+0.00047** (`+0.00014`†) | **0.9992** (`0.9994`†) | 29.5 / 37.6 dB (`30.4 / 38.5`†) | `4,677` (**-24**) |
-| **`rectina-m4`** | `evilaliv3/rectina` (`m4`)* | Hub (`v0.7.0`) | 131.9 -> **36.0 MB** | `all` | 0.9136 -> **0.9129** | -0.00047 | **0.9993** | 30.7 / 38.7 dB | `1,891` (**-107**) |
+| **`rectina-m4`** | `evilaliv3/rectina` (`m4`)* | Hub (`INT8`) | 131.9 -> **36.0 MB** | `all` | 0.9136 -> **0.9129** | -0.00047 | **0.9993** | 30.7 / 38.7 dB | `1,891` (**-107**) |
 | **`argus-v3`** | `ruiconte/argus-v3` | Hub | 131.9 -> **36.0 MB** | `all` | 0.9104 -> **0.9096** | -0.00139 | **0.9996** | 31.0 dB (z) | `2,178` (**-34**) |
 | **`reader-v4`** | `domenicor046/reader-v4` | Hub | 131.9 -> **45.7 MB** | `encoder` | 0.9038 -> **0.9007** | -0.00188 | **0.9997** | 34.2 dB (z) | `2,594` (**-16**) |
 | **`reader-v3`** | `domenicor046/reader-v3` | Hub | 131.9 -> **36.0 MB** | `all` | 0.8970 -> **0.8942** | **+0.00094** | **0.9994** | 30.9 dB (z) | `4,107` (**+10**) |
@@ -225,14 +225,14 @@ vesuvius-lite gt-audit \
 
 - **Hosted FP32 ONNX for `rectina-m5` & `rectina-m6`**: Dynamic-spatial FP32 ONNX exports (`131.9 MB`, pinned SHA-256) are now hosted alongside `DynConv` INT8 on [`archie-fox/vesuvius-lite-onnx`](https://huggingface.co/archie-fox/vesuvius-lite-onnx), so `--precision auto` downloads FP32 automatically on x86 AVX2 CPUs (without AVX-512 VNNI) with zero local PyTorch export needed.
 - **Optional Zarr v3 / `vc-delta3d` Streaming (`vesuvius-lite[vcd3d]`)**: Added `ZarrV3Volume` and `open_zarr_volume()` behind an isolated Python `>= 3.12` extra so Zarr v3 stores work out of the box without breaking Python 3.10/3.11 installs.
-- **Live Free-CPU Demo Space**: Try `vesuvius-lite` + `void-check` directly in the browser on real public Herculaneum scroll chips at https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo.
+- **Interactive Browser Demo Space**: Explore pre-rendered 2-thread CPU `vesuvius-lite` + `void-check` outputs across 4 real public Herculaneum scroll chips at https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo (or open the Colab quickstart to run live on custom S3/local slabs).
 - **Updated Colab Quickstart**: Runs real `PHerc0841` multi-model reading (`rectina-m6`, `argus-v3`, `reader-v4`) immediately after install.
 - See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v0.9.0` - `v0.1.0`).
 
 ## Runtime & Memory Footprint (CPU, Zero PyTorch)
 
 - **Apple Silicon ARM64 (`rectina-m5` / `rectina-m6`, 4T CPU):** `DynConv` INT8 (`36.0 MB`) beats FP32 ONNX (`131.9 MB`) at every tile size: `rectina-m6` `59.7 vs 72.5 ms` (`128px`, 1.21x), `225.9 vs 229.8 ms` (`256px`, 1.02x), `432.2 vs 503.1 ms` (`384px`, 1.16x); `rectina-m5` `61.5 vs 71.9 ms` (`128px`, 1.17x), `211.1 vs 228.1 ms` (`256px`, 1.08x), `517.8 vs 617.0 ms` (`384px`, 1.19x).
-- **x86 AVX2 without VNNI (e.g. Intel `i7-14700`, 4T, `@lazyyboyyy`):** FP32 ONNX runs ~2.2x faster than INT8 (`478 ms` / `424 ms` with histogram norm vs `1,073 ms`); use `vesuvius-lite export --preset <name> --fetch-upstream --fp32-only --out-dir ./exports` and `--local-dir ./exports --precision auto`.
+- **x86 AVX2 without VNNI (e.g. Intel `i7-14700`, 4T, `@lazyyboyyy`):** FP32 ONNX runs ~2.2x faster than INT8 (`478 ms` / `424 ms` with histogram norm vs `1,073 ms`); `--precision auto` downloads hosted FP32 ONNX automatically for `rectina-m5` and `rectina-m6` (for other presets, export locally with `vesuvius-lite export --preset <name> --fetch-upstream --fp32-only --out-dir ./exports`).
 - **Fast `robust_mad` norm (bit-exact):** `0.6 ms` (`128px`), `2.4 ms` (`256px`), `5.2 ms` (`384px`) for `uint8` (`~12x` faster than float64 percentiles).
 - **4-model ensemble + helpers:** 4-model ensemble with `--auto-polarity --antiflood` runs in `~1.6-2.0 s` (`~708 MB` peak RSS); `void-check` `< 0.1 s`; `audit-pred` `~0.5 s`; `verify` `~3.6-4.5 s`; `gt-audit` `~3.4-4.9 s`.
 - **ARM64 `bfloat16` guard**: Explicitly blocks PyTorch CPU `bfloat16` autocast (which triggers a ~144x scalar `Conv3d` fallback on ARM64).
