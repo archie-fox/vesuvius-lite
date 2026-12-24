@@ -10,11 +10,12 @@ from pathlib import Path
 
 import numcodecs
 import numpy as np
+import pytest
 import tifffile
 
 from vesuvius_lite.cli import main
 from vesuvius_lite.onnx_runner import export_onnx_fp32
-from vesuvius_lite.s3_stream import TifXYZSurface, ZarrV2Volume, extract_tifxyz_slab
+from vesuvius_lite.s3_stream import TifXYZSurface, ZarrV2Volume, extract_tifxyz_slab, open_zarr_volume
 
 
 def _make_mock_ome_zarr(
@@ -188,3 +189,30 @@ def test_cli_infer_tifxyz_zarr_end_to_end(tiny_model, tmp_path: Path, capsys) ->
     assert payload["stream"]["layers"] == 7
     assert Path(payload["out"]).is_file()
     assert Path(payload["out_rev"]).is_file()
+
+
+def test_open_zarr_volume_dispatches_v2_and_detects_v3_vcd3d_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    vol = np.zeros((16, 16, 16), dtype=np.uint8)
+    z2 = _make_mock_ome_zarr(tmp_path / "v2.zarr", vol, chunks=(16, 16, 16))
+    opened_v2 = open_zarr_volume(z2, level="0")
+    assert isinstance(opened_v2, ZarrV2Volume)
+    assert opened_v2.shape == (16, 16, 16)
+
+    # Local Zarr v3 directory (`zarr.json`, no `.zarray`) routes to ZarrV3Volume and gives clean install hint if missing
+    z3 = tmp_path / "mock.vcd3d.zarr"
+    (z3 / "0").mkdir(parents=True)
+    (z3 / "zarr.json").write_text(json.dumps({"zarr_format": 3, "node_type": "group"}), encoding="utf-8")
+    (z3 / "0" / "zarr.json").write_text(json.dumps({"zarr_format": 3, "node_type": "array"}), encoding="utf-8")
+
+    real_import = builtins.__import__
+
+    def _block_vcd3d(name: str, *args, **kwargs):
+        if name in ("vc_delta3d", "zarr"):
+            raise ImportError(f"blocked {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_vcd3d)
+    with pytest.raises(ImportError, match="vesuvius-lite\\[vcd3d\\]"):
+        open_zarr_volume(z3, level="0")

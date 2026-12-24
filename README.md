@@ -2,12 +2,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/archie-fox/vesuvius-lite/blob/main/notebooks/vesuvius_lite_quickstart.ipynb)
+[![Live CPU Demo](https://img.shields.io/badge/🤗%20Spaces-vesuvius--lite--demo-blue.svg)](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)
 [![HF ONNX Hub](https://img.shields.io/badge/HuggingFace-vesuvius--lite--onnx-yellow.svg)](https://huggingface.co/archie-fox/vesuvius-lite-onnx)
-[![Tests](https://img.shields.io/badge/pytest-84%20passed-brightgreen.svg)](#tests)
+[![Tests](https://img.shields.io/badge/pytest-85%20passed-brightgreen.svg)](#tests)
 
-Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** or local **FP32 ONNX** (`--precision auto|fp32|int8`) directly from S3 OME-Zarr + `.tifxyz` on any laptop (`run`, `ensemble`), export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `void-check`, `audit-pred`, `gt-audit`).
+Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** or hosted/local **FP32 ONNX** (`--precision auto|fp32|int8`) directly from S3 OME-Zarr (v2 + optional Zarr v3 / `vc-delta3d`) + `.tifxyz` on any laptop (`run`, `ensemble`), try it live on CPU at **[`vesuvius-lite-demo`](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)**, export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `void-check`, `audit-pred`, `gt-audit`).
 
-Companion 3D post-processor: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight, `Z2`-exact sheet-tangent 3D ink sharpening & cross-wrap bleed suppression with OME-Zarr/TIFF CLI).
+Companion tools: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight, `Z2`-exact sheet-tangent 3D ink sharpening & cross-wrap bleed suppression with OME-Zarr/TIFF CLI) and **[sheet-guard](https://github.com/archie-fox/sheet-guard)** (zero-ML pure-CT wrap-switch detection and surface-sheet quarantine).
 
 ## Real Multi-Scroll CPU Ink Reading (`DynConv` INT8, Zero PyTorch)
 
@@ -29,8 +30,8 @@ All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um
 
 | Preset | Upstream MIT Model | Availability | Size (`FP32 -> INT8`) | Scope | 4-Scroll AUC (`FP32 -> DynConv`) | 4-Scroll AP Delta | Mean `r` | Logit / Prob SQNR | `20260220213127` FP@80%rec |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`rectina-m6`** | `evilaliv3/rectina` (`m6`)* | Hub (`v0.8.0`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9246 -> **0.9241** (`0.9262`†) | -0.00070 (`+0.00020`†) | **0.9994** (`0.9996`†) | 30.8 / 39.0 dB (`32.3 / 40.2`†) | **`1,667`** (+112) |
-| **`rectina-m5`** | `evilaliv3/rectina` (`m5`)* | Hub (`v0.8.0`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9156 -> **0.9164** (`0.9193`†) | **+0.00047** (`+0.00014`†) | **0.9992** (`0.9994`†) | 29.5 / 37.6 dB (`30.4 / 38.5`†) | `4,677` (**-24**) |
+| **`rectina-m6`** | `evilaliv3/rectina` (`m6`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9246 -> **0.9241** (`0.9262`†) | -0.00070 (`+0.00020`†) | **0.9994** (`0.9996`†) | 30.8 / 39.0 dB (`32.3 / 40.2`†) | **`1,667`** (+112) |
+| **`rectina-m5`** | `evilaliv3/rectina` (`m5`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9156 -> **0.9164** (`0.9193`†) | **+0.00047** (`+0.00014`†) | **0.9992** (`0.9994`†) | 29.5 / 37.6 dB (`30.4 / 38.5`†) | `4,677` (**-24**) |
 | **`rectina-m4`** | `evilaliv3/rectina` (`m4`)* | Hub (`v0.7.0`) | 131.9 -> **36.0 MB** | `all` | 0.9136 -> **0.9129** | -0.00047 | **0.9993** | 30.7 / 38.7 dB | `1,891` (**-107**) |
 | **`argus-v3`** | `ruiconte/argus-v3` | Hub | 131.9 -> **36.0 MB** | `all` | 0.9104 -> **0.9096** | -0.00139 | **0.9996** | 31.0 dB (z) | `2,178` (**-34**) |
 | **`reader-v4`** | `domenicor046/reader-v4` | Hub | 131.9 -> **45.7 MB** | `encoder` | 0.9038 -> **0.9007** | -0.00188 | **0.9997** | 34.2 dB (z) | `2,594` (**-16**) |
@@ -65,8 +66,11 @@ Independently replicated on CPU by `@lazyyboyyy` (`OneSheet v0.14.0`, 8 windows 
 Requires Python 3.10+. Zero PyTorch needed for `run`, `ensemble`, `bench`, `verify`, `void-check`, `audit-pred`, and `gt-audit`:
 
 ```bash
-# Recommended zero-PyTorch install (ONNX inference + S3 OME-Zarr streaming)
-uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.9.0"
+# Recommended zero-PyTorch install (ONNX inference + S3 OME-Zarr v2 streaming)
+uv pip install "vesuvius-lite[onnx,stream] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.10.0"
+
+# Optional Zarr v3 / vc-delta3d streaming (Python 3.12+ only)
+uv pip install "vesuvius-lite[onnx,stream,vcd3d] @ git+https://github.com/archie-fox/vesuvius-lite.git@v0.10.0"
 
 # Full local clone (adds PyTorch for local export & Conv-LoRA)
 git clone https://github.com/archie-fox/vesuvius-lite.git && cd vesuvius-lite
@@ -217,12 +221,13 @@ vesuvius-lite gt-audit \
 
 </details>
 
-## What's New in v0.9.0
+## What's New in v0.10.0
 
-- **Auto CPU Precision (`--precision {auto,fp32,int8}` + `VESUVIUS_LITE_PRECISION`)**: Selects `int8` on ARM64 / x86 VNNI CPUs (where `DynConv` INT8 is faster and 3.7x smaller), and prefers local/hosted `fp32` ONNX on x86 AVX2 CPUs without VNNI (falling back safely to hub INT8 when local FP32 weights are not staged). Added `--fp32-only` to `vesuvius-lite export` for 1-command local FP32 exports.
-- **Bit-Exact Histogram `robust_mad` (5x-12x Faster)**: Replaced full-tile float64 percentile sorts with an exact `np.bincount` + LUT path for `uint8` and `uint16` slabs (`0.0` max abs diff across all 8 `onesheet-bench-pairs` chips and synthetic edge cases; `uint8` `17x384x384` `62.4 -> 5.2 ms`, **12.1x**; `uint16` `17x384x384` `67.6 -> 7.3 ms`, **9.3x**).
-- **Zero-ML Subsurface Cavity Check (`vesuvius-lite void-check`)**: Catches high-scoring 2.5D false positives along the rims of subsurface delamination cavities behind intact surface fibers (`sigma=2.0` smoothed CT `< thr` [default 65, configurable with `--void-thr` / `--ct-scale`], `wall_void_frac`, `pap_void_frac`, ink-vs-background enrichment, anti-flooding `p25/p50`, JSON report, and optional RGB diagnostic overlay PNG).
-- See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v0.8.0` - `v0.1.0`).
+- **Hosted FP32 ONNX for `rectina-m5` & `rectina-m6`**: Dynamic-spatial FP32 ONNX exports (`131.9 MB`, pinned SHA-256) are now hosted alongside `DynConv` INT8 on [`archie-fox/vesuvius-lite-onnx`](https://huggingface.co/archie-fox/vesuvius-lite-onnx), so `--precision auto` downloads FP32 automatically on x86 AVX2 CPUs (without AVX-512 VNNI) with zero local PyTorch export needed.
+- **Optional Zarr v3 / `vc-delta3d` Streaming (`vesuvius-lite[vcd3d]`)**: Added `ZarrV3Volume` and `open_zarr_volume()` behind an isolated Python `>= 3.12` extra so Zarr v3 stores work out of the box without breaking Python 3.10/3.11 installs.
+- **Live Free-CPU Demo Space**: Try `vesuvius-lite` + `void-check` directly in the browser on real public Herculaneum scroll chips at https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo.
+- **Updated Colab Quickstart**: Runs real `PHerc0841` multi-model reading (`rectina-m6`, `argus-v3`, `reader-v4`) immediately after install.
+- See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v0.9.0` - `v0.1.0`).
 
 ## Runtime & Memory Footprint (CPU, Zero PyTorch)
 

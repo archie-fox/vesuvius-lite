@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 from .audit import (
     load_array,
@@ -56,6 +56,13 @@ from .onnx_runner import (
     quantize_onnx_int8_dynconv,
     sigmoid,
 )
+from .s3_stream import (
+    TifXYZSurface,
+    ZarrV2Volume,
+    ZarrV3Volume,
+    extract_tifxyz_slab,
+    open_zarr_volume,
+)
 from .verify import (
     DEFAULT_VERIFY_MODELS,
     compute_chiral_lift,
@@ -80,8 +87,11 @@ __all__ = [
     "GP2027_RESERVED_SCROLLS",
     "ONNX_HUB_PRESETS",
     "PRECISION_ENV_VAR",
+    "TifXYZSurface",
     "VALID_PRECISIONS",
     "VOID_CHECK_VERSION",
+    "ZarrV2Volume",
+    "ZarrV3Volume",
     "__version__",
     "apply_antiflood_q75",
     "audit_air_crack_fp",
@@ -94,6 +104,7 @@ __all__ = [
     "compute_offsheet_localization",
     "compute_subsurface_void_check",
     "detect_cpu_precision_profile",
+    "extract_tifxyz_slab",
     "fetch_onesheet_bench",
     "format_bench_summary_markdown",
     "get_preset_spec",
@@ -103,6 +114,7 @@ __all__ = [
     "normalize_stack",
     "normalize_stack_robust_mad",
     "normalize_stack_zscore",
+    "open_zarr_volume",
     "quantize_onnx_int8_dynconv",
     "render_void_check_overlay_rgb",
     "resolve_onnx_model",

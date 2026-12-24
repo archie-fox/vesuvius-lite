@@ -113,7 +113,7 @@ def test_zero_pytorch_import_for_onnx_stream_hub_ensemble() -> None:
         "print(vesuvius_lite.__version__)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert proc.stdout.strip() == "0.9.0"
+    assert proc.stdout.strip() == "0.10.0"
 
 
 def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
@@ -149,6 +149,8 @@ def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
         if is_dyn:
             assert spec["dynamic_spatial"] is True
             assert len(spec["upstream_sha256"]) == 64
+            assert spec["fp32_hub_hosted"] is True
+            assert len(spec["fp32_sha256"]) == 64
 
     # Local-only guard remains active for any preset marked hub_hosted=False
     monkeypatch.setitem(
@@ -245,14 +247,14 @@ def test_precision_selection_env_var_and_x86_avx2_auto_behavior(
     assert p_i8 == int8_file
     assert m_i8["precision_resolved"] == "int8"
 
-    # 4. Safe fallback on AVX2 when only int8 is available (never breaks existing INT8 hubs!)
+    # 4. Safe fallback on AVX2 when only int8 is available (argus-v3 stays int8-only on hub!)
     local_int8_only = tmp_path / "int8_only"
     local_int8_only.mkdir()
     i8_only = export_onnx_fp32(
-        tiny_model, local_int8_only / "rectina-m6-int8.onnx", input_depth=5, tile_size=16
+        tiny_model, local_int8_only / "argus-v3-int8.onnx", input_depth=5, tile_size=16
     )
     p_fb, m_fb = resolve_onnx_model(
-        "rectina-m6",
+        "argus-v3",
         local_dir=local_int8_only,
         cache_dir=tmp_path / "empty_cache",
         precision="auto",
@@ -265,7 +267,7 @@ def test_precision_selection_env_var_and_x86_avx2_auto_behavior(
     # Explicit --precision fp32 raises helpful FileNotFoundError when FP32 is absent
     with pytest.raises(FileNotFoundError, match="--fp32-only"):
         resolve_onnx_model(
-            "rectina-m6",
+            "argus-v3",
             local_dir=local_int8_only,
             cache_dir=tmp_path / "empty_cache",
             precision="fp32",
@@ -284,12 +286,12 @@ def test_precision_selection_env_var_and_x86_avx2_auto_behavior(
     thread.start()
     try:
         p_http, m_http = resolve_onnx_model(
-            "rectina-m6",
+            "argus-v3",
             base_url=f"http://127.0.0.1:{port}",
             cache_dir=tmp_path / "http_cache",
             precision="auto",
         )
-        assert p_http.name == "rectina-m6-int8.onnx"
+        assert p_http.name == "argus-v3-int8.onnx"
         assert m_http["precision_resolved"] == "int8"
         assert m_http["precision_fallback"] is True
     finally:

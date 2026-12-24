@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vesuvius-lite"
-version = "0.9.0"
+version = "0.10.0"
 description = "Zero-PyTorch multi-scroll CPU ink engine (auto FP32/DynConv INT8 ONNX across 8 hub-ready public MIT 2.5D readers incl. Rectina M4-M6, Argus V3, Reader V3/V4, ScribblePU, ink-9um), fast histogram robust_mad, jump-safe S3 OME-Zarr streaming, Conv-LoRA, subsurface void-check, and 3D pre-submission verification."
 readme = "README.md"
 license = { text = "MIT" }
@@ -36,6 +36,9 @@ onnx = [
 stream = [
     "numcodecs>=0.12",
     "tifffile>=2023.7",
+]
+vcd3d = [
+    "vc-delta3d[zarr]>=0.3.2; python_version >= '3.12'",
 ]
 all = [
     "torch>=2.1",

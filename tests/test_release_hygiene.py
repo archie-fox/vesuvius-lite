@@ -18,13 +18,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_consistency_across_package_and_pyproject() -> None:
-    assert vesuvius_lite.__version__ == "0.9.0"
+    assert vesuvius_lite.__version__ == "0.10.0"
     assert VERIFY_VERSION == vesuvius_lite.__version__
     assert AUDIT_PRED_VERSION == vesuvius_lite.__version__
     assert VOID_CHECK_VERSION == vesuvius_lite.__version__
 
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.9.0"' in pyproject
+    assert 'version = "0.10.0"' in pyproject
 
     for py_file in (REPO_ROOT / "vesuvius_lite").glob("*.py"):
         text = py_file.read_text(encoding="utf-8")
@@ -33,6 +33,7 @@ def test_version_consistency_across_package_and_pyproject() -> None:
         assert '"0.6.0"' not in text, f"Stale hardcoded 0.6.0 in {py_file.name}"
         assert '"0.7.0"' not in text, f"Stale hardcoded 0.7.0 in {py_file.name}"
         assert '"0.8.0"' not in text, f"Stale hardcoded 0.8.0 in {py_file.name}"
+        assert '"0.9.0"' not in text, f"Stale hardcoded 0.9.0 in {py_file.name}"
         assert "vesuvius-lite/0.4.0" not in text, f"Stale User-Agent 0.4.0 in {py_file.name}"
 
 
@@ -95,7 +96,10 @@ def test_zero_private_leak_guard_across_repo() -> None:
         ),
         ("bu_private_ids", re.compile(r"\bBU(?:" + "1[4-9][0-9]|2[0-9][0-9]" + r")\b", re.IGNORECASE)),
         ("private_gf_tag", re.compile(r"\bGF\s*" + "v12" + r"\b", re.IGNORECASE)),
-        ("private_wave_tags", re.compile(r"\bWave-(?:" + "28|29|33|34" + r")\b", re.IGNORECASE)),
+        ("private_wave_tags", re.compile(r"\bWave-?(?:" + "28|29|3[0-9]|4[0-9]" + r")\b", re.IGNORECASE)),
+        ("private_stageb_ops", re.compile("SG-" + "VMC|vmc_" + "demix|Umb" + "Frame|Cal" + "Logit|Atlas" + "TopoNet", re.IGNORECASE)),
+        ("private_flp_ops", re.compile("mineral_" + "crust|FLP\\s*" + "v[1-9]|reader[-_ ]" + "v5|mg" + "255", re.IGNORECASE)),
+        ("non_mit_or_coauthor", re.compile("CC-BY-" + "NC|Co-Authored-" + "By:", re.IGNORECASE)),
         ("private_scroll_tok", re.compile("02" + "57")),
         ("private_wrap_tok", re.compile(r"\b" + "w0" + "36" + r"\b", re.IGNORECASE)),
         ("private_pillars_tok", re.compile(r"\bPillars?\s*" + "[4-9]" + r"\b", re.IGNORECASE)),

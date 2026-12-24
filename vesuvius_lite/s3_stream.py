@@ -692,6 +692,144 @@ class ZarrV2Volume:
         return out
 
 
+class ZarrV3Volume:
+    """Optional Zarr v3 / `vc-delta3d` reader (`vesuvius-lite[vcd3d]`, Python >= 3.12, zero PyTorch).
+
+    Provides the same `sample_points` / `stats` interface as `ZarrV2Volume` so `extract_tifxyz_slab`
+    transparently reads sharded Zarr v3 (`vctomo` `.vcd3d.zarr`) volumes when `zarr>=3` + `vc_delta3d`
+    are installed.
+    """
+
+    def __init__(
+        self,
+        store: str | Path,
+        *,
+        level: str = "0",
+        max_cache_mb: float = 512.0,
+    ) -> None:
+        try:
+            import vc_delta3d  # type: ignore[import-not-found]  # noqa: F401
+            import zarr  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ImportError(
+                "Zarr v3 / vc-delta3d support requires Python >= 3.12 and the optional [vcd3d] extra: "
+                "install with `uv pip install 'vesuvius-lite[vcd3d]'`."
+            ) from exc
+
+        self.remote = _is_remote_url(store)
+        self.max_cache_bytes = max(1, int(max_cache_mb * 1024 * 1024))
+        src = _normalize_remote_url(str(store)) if self.remote else str(store)
+        root = zarr.open(src, mode="r")
+        arr = root[str(level)] if hasattr(root, "keys") and str(level) in root else root
+        self._arr = arr
+        self.shape = tuple(int(s) for s in arr.shape[:3])
+        self.chunks = tuple(int(c) for c in getattr(arr, "chunks", (64, 64, 64))[:3])
+        self.dtype = np.dtype(arr.dtype)
+        self.chunks_fetched = 0
+        self.cache_hits = 0
+        self.cache_misses = 0
+        self.retries = 0
+        self.bytes_downloaded = 0
+        self.peak_cache_bytes = 0
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "zarr_format": 3,
+            "shape": list(self.shape),
+            "chunks": list(self.chunks),
+            "dtype": str(self.dtype),
+            "remote": self.remote,
+            "chunks_fetched": self.chunks_fetched,
+            "cache_hits": self.cache_hits,
+            "cache_misses": self.cache_misses,
+            "retries": self.retries,
+            "bytes_downloaded": self.bytes_downloaded,
+            "peak_cache_mb": round(self.peak_cache_bytes / (1024 * 1024), 3),
+            "max_cache_mb": round(self.max_cache_bytes / (1024 * 1024), 3),
+        }
+
+    def sample_points(
+        self,
+        z_coords: np.ndarray,
+        y_coords: np.ndarray,
+        x_coords: np.ndarray,
+        *,
+        valid_mask: np.ndarray | None = None,
+        interp: str = "trilinear",
+    ) -> np.ndarray:
+        out = np.zeros(z_coords.shape, dtype=np.float32)
+        m = np.ones(z_coords.shape, dtype=bool) if valid_mask is None else np.asarray(valid_mask, dtype=bool)
+        m = m & np.isfinite(z_coords) & np.isfinite(y_coords) & np.isfinite(x_coords)
+        if not np.any(m):
+            return out
+        d, h, w = self.shape
+        zf = np.clip(z_coords[m].astype(np.float32), 0.0, float(d - 1))
+        yf = np.clip(y_coords[m].astype(np.float32), 0.0, float(h - 1))
+        xf = np.clip(x_coords[m].astype(np.float32), 0.0, float(w - 1))
+        z0, z1 = max(0, int(np.floor(zf.min()))), min(d, int(np.ceil(zf.max())) + 1)
+        y0, y1 = max(0, int(np.floor(yf.min()))), min(h, int(np.ceil(yf.max())) + 1)
+        x0, x1 = max(0, int(np.floor(xf.min()))), min(w, int(np.ceil(xf.max())) + 1)
+        sub = np.asarray(self._arr[z0:z1, y0:y1, x0:x1], dtype=np.float32)
+        self.chunks_fetched += 1
+        self.peak_cache_bytes = max(self.peak_cache_bytes, int(sub.nbytes))
+        lz, ly, lx = zf - z0, yf - y0, xf - x0
+        if interp == "nearest":
+            zi = np.clip(np.rint(lz).astype(np.int32), 0, sub.shape[0] - 1)
+            yi = np.clip(np.rint(ly).astype(np.int32), 0, sub.shape[1] - 1)
+            xi = np.clip(np.rint(lx).astype(np.int32), 0, sub.shape[2] - 1)
+            out[m] = sub[zi, yi, xi]
+            return out
+        zi0 = np.clip(np.floor(lz).astype(np.int32), 0, sub.shape[0] - 1)
+        yi0 = np.clip(np.floor(ly).astype(np.int32), 0, sub.shape[1] - 1)
+        xi0 = np.clip(np.floor(lx).astype(np.int32), 0, sub.shape[2] - 1)
+        zi1 = np.minimum(zi0 + 1, sub.shape[0] - 1)
+        yi1 = np.minimum(yi0 + 1, sub.shape[1] - 1)
+        xi1 = np.minimum(xi0 + 1, sub.shape[2] - 1)
+        dz, dy, dx = lz - zi0, ly - yi0, lx - xi0
+        c00 = sub[zi0, yi0, xi0] * (1.0 - dx) + sub[zi0, yi0, xi1] * dx
+        c01 = sub[zi0, yi1, xi0] * (1.0 - dx) + sub[zi0, yi1, xi1] * dx
+        c10 = sub[zi1, yi0, xi0] * (1.0 - dx) + sub[zi1, yi0, xi1] * dx
+        c11 = sub[zi1, yi1, xi0] * (1.0 - dx) + sub[zi1, yi1, xi1] * dx
+        c0 = c00 * (1.0 - dy) + c01 * dy
+        c1 = c10 * (1.0 - dy) + c11 * dy
+        out[m] = c0 * (1.0 - dz) + c1 * dz
+        return out
+
+
+def _is_zarr_v3_store(store: str | Path, level: str = "0") -> bool:
+    if _is_remote_url(store):
+        s_low = str(store).lower()
+        return ".vcd3d.zarr" in s_low or s_low.endswith(".zarr3")
+    p = Path(store)
+    if (p / ".zarray").is_file() or (p / level / ".zarray").is_file():
+        return False
+    return (p / "zarr.json").is_file() or (p / level / "zarr.json").is_file()
+
+
+def open_zarr_volume(
+    store: str | Path,
+    *,
+    level: str = "0",
+    max_cache_mb: float = 512.0,
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+    max_retries: int = DEFAULT_HTTP_MAX_RETRIES,
+    backoff_base: float = DEFAULT_HTTP_BACKOFF_BASE,
+) -> ZarrV2Volume | ZarrV3Volume:
+    """Open either a Zarr v2 (`ZarrV2Volume`) or Zarr v3 / `vc-delta3d` (`ZarrV3Volume`) store."""
+    if _is_zarr_v3_store(store, level=level):
+        return ZarrV3Volume(store, level=level, max_cache_mb=max_cache_mb)
+    return ZarrV2Volume(
+        store,
+        level=level,
+        max_cache_mb=max_cache_mb,
+        timeout=timeout,
+        headers=headers,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+    )
+
+
 @dataclass
 class TifXYZSurface:
     """Loaded .tifxyz surface coordinate grid with jump-masked unit surface normals."""
@@ -885,7 +1023,7 @@ def extract_tifxyz_slab(
         upsample_to_1vx=upsample_to_1vx,
         upsample_interp=upsample_interp,
     )
-    volume = ZarrV2Volume(
+    volume = open_zarr_volume(
         zarr_store,
         level=level,
         max_cache_mb=max_cache_mb,
