@@ -18,7 +18,7 @@
 
 ## v0.8.0 - 2026-12-23
 
-- Added hub-ready dynamic-spatial `rectina-m5` and `rectina-m6` (`36.0 MB` `DynConv` INT8 ONNX on `archie-fox/vesuvius-lite-onnx`, bringing the hub to 8 MIT 2.5D readers).
+- Added hub-ready dynamic-spatial `rectina-m5` and `rectina-m6` (`36.0 MB` `DynConv` INT8 ONNX on `archie-fox/vesuvius-lite-onnx`, bringing the hub to 8 2.5D readers; see `README.md` License section for upstream `m5`/`m6` provenance).
 - Added `[p1, p99]` `robust_mad` normalization (`--norm robust-mad` / `--norm auto`) and automatic 75% tile stride default.
 
 ## v0.7.0 - 2026-12-22

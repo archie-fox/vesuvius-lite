@@ -6,7 +6,7 @@
 [![HF ONNX Hub](https://img.shields.io/badge/HuggingFace-vesuvius--lite--onnx-yellow.svg)](https://huggingface.co/archie-fox/vesuvius-lite-onnx)
 [![Tests](https://img.shields.io/badge/pytest-85%20passed-brightgreen.svg)](#tests)
 
-Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready MIT 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** or hosted/local **FP32 ONNX** (`--precision auto|fp32|int8`) directly from S3 OME-Zarr (v2 + optional Zarr v3 / `vc-delta3d`) + `.tifxyz` on any laptop (`run`, `ensemble`), try an interactive browser demo (pre-rendered 2-thread CPU outputs) at **[`vesuvius-lite-demo`](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)**, export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `void-check`, `audit-pred`, `gt-audit`).
+Zero-PyTorch multi-scroll CPU ink reading engine for the Vesuvius Challenge: run **8 hub-ready 2.5D ink models** (`rectina-m6`, `rectina-m5`, `rectina-m4`, `argus-v3`, `reader-v4`, `reader-v3`, `scribble-pu`, `ink-9um`; see [License](#license) for upstream checkpoint provenance) as **`36-46 MB` zero-calibration `DynConv` INT8 ONNX** or hosted/local **FP32 ONNX** (`--precision auto|fp32|int8`) directly from S3 OME-Zarr (v2 + optional Zarr v3 / `vc-delta3d`) + `.tifxyz` on any laptop (`run`, `ensemble`), try an interactive browser demo (pre-rendered 2-thread CPU outputs) at **[`vesuvius-lite-demo`](https://huggingface.co/spaces/archie-fox/vesuvius-lite-demo)**, export any compatible MIT `.pth`/`.safetensors` locally in 1 command (`export --preset`), reproduce multi-scroll FP32-vs-INT8 parity (`bench`), adapt models with `1.91 MB` Conv-LoRA (`lora`), and run built-in pre-submission checks (`verify`, `void-check`, `audit-pred`, `gt-audit`).
 
 Companion tools: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight, `Z2`-exact sheet-tangent 3D ink sharpening & cross-wrap bleed suppression with OME-Zarr/TIFF CLI) and **[sheet-guard](https://github.com/archie-fox/sheet-guard)** (zero-ML pure-CT wrap-switch detection and surface-sheet quarantine).
 
@@ -24,11 +24,11 @@ Companion tools: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight
 
 *On `@lazyyboyyy`'s real `PHerc0841 (20260220213127)` stress chip, legacy Static QDQ INT8 clipped `0.02%` of extreme `stages.2` Conv outputs before `InstanceNorm2d`, adding **`+4,004` false positives** at 80% recall (`16.8 dB` SQNR). `vesuvius-lite` `DynConv` (`DynamicQuantizeLinear` + per-channel `ConvInteger` -> exact FP32 into `InstanceNorm2d`) eliminates pre-`InstanceNorm2d` clipping with **zero calibration data**, cutting extra FPs to **`-59` vs FP32** (`26.2 dB` SQNR, `r = 0.9989`; independently replicated on CPU by `@jamiejmann`).*
 
-## Supported MIT 2.5D Ink Readers (8 Hub-Ready Models)
+## Supported 2.5D Ink Readers (8 Hub-Ready Models)
 
-All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um`, 34.55M parameters) architecture. Evaluated across all 8 multi-scroll chips (`PHerc0841`, `PHerc1447`, `PHerc0306B`, `PHerc0846B`) from `onesheet-bench-pairs` with zero calibration data (`--quant-scope auto`, `zscore` protocol, ARM64 CPU):
+All 8 public checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um`, 34.55M parameters) architecture. Evaluated across all 8 multi-scroll chips (`PHerc0841`, `PHerc1447`, `PHerc0306B`, `PHerc0846B`) from `onesheet-bench-pairs` with zero calibration data (`--quant-scope auto`, `zscore` protocol, ARM64 CPU):
 
-| Preset | Upstream MIT Model | Availability | Size (`FP32 -> INT8`) | Scope | 4-Scroll AUC (`FP32 -> DynConv`) | 4-Scroll AP Delta | Mean `r` | Logit / Prob SQNR | `20260220213127` FP@80%rec |
+| Preset | Upstream Model | Availability | Size (`FP32 -> INT8`) | Scope | 4-Scroll AUC (`FP32 -> DynConv`) | 4-Scroll AP Delta | Mean `r` | Logit / Prob SQNR | `20260220213127` FP@80%rec |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`rectina-m6`** | `evilaliv3/rectina` (`m6`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9246 -> **0.9241** (`0.9262`†) | -0.00070 (`+0.00020`†) | **0.9994** (`0.9996`†) | 30.8 / 39.0 dB (`32.3 / 40.2`†) | **`1,667`** (+112) |
 | **`rectina-m5`** | `evilaliv3/rectina` (`m5`)* | Hub (`INT8` + `FP32`) | 131.9 -> **36.0 MB** | `all` (dyn) | 0.9156 -> **0.9164** (`0.9193`†) | **+0.00047** (`+0.00014`†) | **0.9992** (`0.9994`†) | 29.5 / 37.6 dB (`30.4 / 38.5`†) | `4,677` (**-24**) |
@@ -39,7 +39,7 @@ All 8 public MIT checkpoints share the `Local3DStem2DUNet` (`scrollprize/ink_9um
 | **`scribble-pu`** | `domenicor046/scribble-pu` | Hub | 131.9 -> **36.0 MB** | `all` | 0.8570 -> **0.8520** | -0.00081 | **0.9995** | 31.6 dB (z) | `6,093` (**-53**) |
 | **`ink-9um`** | `scrollprize/ink_9um` | Hub | 131.9 -> **36.0 MB** | `all` | 0.7217 -> **0.7190** | -0.00026 | **0.9982** | 28.8 dB (z) | **`8,038` (-59, vs +4,004)** |
 
-*\*`rectina-m4`, `rectina-m5`, and `rectina-m6` are MIT `DynConv` INT8 exports of [`evilaliv3/rectina`](https://huggingface.co/evilaliv3/rectina) (Copyright (c) 2026 Giovanni Pellerano), hosted on `archie-fox/vesuvius-lite-onnx` with explicit upstream author permission. `rectina-m5` and `rectina-m6` are exported with dynamic spatial axes (`['batch', 1, 17, 'height', 'width']`) so they run natively at `128px`, `256px`, and `384px` (`--tile-size 128|256|384`).*
+*\*`rectina-m4`, `rectina-m5`, and `rectina-m6` are `DynConv` INT8 exports of [`evilaliv3/rectina`](https://huggingface.co/evilaliv3/rectina) (Copyright (c) 2026 Giovanni Pellerano), hosted on `archie-fox/vesuvius-lite-onnx` with explicit upstream author permission. Upstream `evilaliv3/rectina` root `LICENSE` explicitly lists `(m1, m2, m3, m4)` under MIT; the `m5` and `m6` model cards declare MIT, while the author disclosed on Dec 28, 2026 that `m5` and `m6` were trained on `evilaliv3/vesuvius-supervised-labels` (CC BY-NC 4.0). `rectina-m5` and `rectina-m6` are exported with dynamic spatial axes (`['batch', 1, 17, 'height', 'width']`) so they run natively at `128px`, `256px`, and `384px` (`--tile-size 128|256|384`).*
 *†With Rectina's native `[p1, p99]` `robust_mad` normalization (`--norm robust-mad` or `--norm auto`).*
 
 ### Independent Community CPU Replication (`@jamiejmann` & `@lazyyboyyy`)
@@ -112,7 +112,7 @@ vesuvius-lite ensemble \
   --threads 4
 ```
 
-### 2. Local Zero-Calibration `DynConv` Export (`rectina-m4`, `rectina-m5`, `rectina-m6`, or any MIT `.pth`)
+### 2. Local Zero-Calibration `DynConv` Export (`rectina-m4`, `rectina-m5`, `rectina-m6`, or any compatible `.pth`)
 
 ```bash
 # Export Rectina M5 or M6 locally to FP32 + 36.0 MB DynConv INT8 ONNX (0 calibration tiles)
@@ -246,4 +246,4 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 uv run pytest -v
 
 ## License
 
-MIT License. Copyright (c) 2026 Archie Fox. Upstream model checkpoints remain under their respective MIT licenses (`evilaliv3/rectina` Copyright (c) 2026 Giovanni Pellerano, `ruiconte/argus-v3`, `domenicor046/reader-v3`, `domenicor046/reader-v4`, `domenicor046/scribble-pu`, `scrollprize/ink_9um`).
+MIT License. Copyright (c) 2026 Archie Fox. The `vesuvius-lite` codebase is pure MIT with zero bundled model weights and zero bundled training data. Upstream model checkpoints remain governed by their respective repository licenses and author disclosures: `ruiconte/argus-v3`, `domenicor046/reader-v3`, `domenicor046/reader-v4`, `domenicor046/scribble-pu`, and `scrollprize/ink_9um` (MIT); `evilaliv3/rectina` (Copyright (c) 2026 Giovanni Pellerano — root `LICENSE` explicitly lists `(m1, m2, m3, m4)` under MIT; `m5` and `m6` model cards declare MIT, while the author disclosed on Dec 28, 2026 that `m5` and `m6` were trained on `evilaliv3/vesuvius-supervised-labels`, CC BY-NC 4.0).
