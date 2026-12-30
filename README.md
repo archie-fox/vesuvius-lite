@@ -22,7 +22,7 @@ Companion tools: **[stad3d](https://github.com/archie-fox/stad3d)** (zero-weight
 
 ![Static QDQ vs DynConv INT8 on real PHerc0841](assets/hero_ink9um_static_vs_dynconv_real.png)
 
-*On `@lazyyboyyy`'s real `PHerc0841 (20260220213127)` stress chip, legacy Static QDQ INT8 clipped `0.02%` of extreme `stages.2` Conv outputs before `InstanceNorm2d`, adding **`+4,004` false positives** at 80% recall (`16.8 dB` SQNR). `vesuvius-lite` `DynConv` (`DynamicQuantizeLinear` + per-channel `ConvInteger` -> exact FP32 into `InstanceNorm2d`) eliminates pre-`InstanceNorm2d` clipping with **zero calibration data**, cutting extra FPs to **`-59` vs FP32** (`26.2 dB` SQNR, `r = 0.9989`; independently replicated on CPU by `@jamiejmann`).*
+*On `@lazyyboyyy`'s real `PHerc0841 (20260220213127)` stress chip, legacy Static QDQ INT8 clipped `0.02%` of extreme `stages.2` Conv outputs before `InstanceNorm2d`, adding **`+4,004` false positives** at 80% recall (`16.8 dB` SQNR). `vesuvius-lite` `DynConv` (`DynamicQuantizeLinear` + per-channel `ConvInteger` -> exact FP32 into `InstanceNorm2d`) eliminates pre-`InstanceNorm2d` clipping with **zero calibration data**, cutting extra FPs to **`-59` vs FP32** in our run (`26.2 dB` SQNR, `r = 0.9989`; `@jamiejmann`'s independent CPU replication on the same fixture measured **`-16` FPs vs FP32**, `8,097 -> 8,081`).*
 
 ## Supported 2.5D Ink Readers (8 Hub-Ready Models)
 
@@ -82,10 +82,10 @@ uv sync --extra all
 ### 1. Zero-PyTorch Multi-Scroll Ink Inference & Jump-Safe S3 Streaming (`run`, `ensemble`)
 
 ```bash
-# Single model on a local CT slab (SHA-256 verified DynConv INT8 from HF; native 384px + robust_mad for M6)
+# Single model on a local CT slab (SHA-256 verified DynConv INT8 from HF; MIT rectina-m4)
 vesuvius-lite run \
-  --model rectina-m6 \
-  --tile-size 384 \
+  --model rectina-m4 \
+  --tile-size 256 \
   --norm auto \
   --input subvolume_17hw.npy \
   --out pred.png \
