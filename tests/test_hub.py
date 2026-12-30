@@ -180,7 +180,7 @@ def test_rectina_m4_m5_m6_hub_presets_and_local_only_guard(
         tile_size=16,
         dynamic_spatial=True,
     )
-    resolved_path, meta = resolve_onnx_model("rectina-m6", local_dir=local_exports)
+    resolved_path, meta = resolve_onnx_model("rectina-m6", local_dir=local_exports, precision="int8")
     assert resolved_path.is_file()
     assert meta["name"] == "rectina-m6"
     assert meta["source"] == "local_dir"
